@@ -58,7 +58,7 @@ export const DEFAULT_TIMEOUT_SECONDS = 900;
  * The upper limit of --ceiling-usd in video:gen, video:tryout and still:edit: a ceiling on
  * the total of the spend record. Raising it is a change of this line and its tests.
  */
-export const PAID_SPEND_CAP_USD = 46;
+export const PAID_SPEND_CAP_USD = 50;
 
 const SERVICE = "gemini-omni";
 

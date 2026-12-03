@@ -491,10 +491,11 @@ describe("film:spec check", () => {
       expect(l).toHaveLength(1);
       refuse(l, "budget-missing", "budget.cap_usd");
     });
-    it("refuses a cap above PAID_SPEND_CAP_USD, and passes one equal to it", () => {
+    it("refuses a cap above PAID_SPEND_CAP_USD (50.01), and passes one equal to it (50)", () => {
+      expect(PAID_SPEND_CAP_USD).toBe(50);
       const s = good();
-      s.budget.cap_usd = 46.01;
-      expect(46.01 > PAID_SPEND_CAP_USD).toBe(true);
+      s.budget.cap_usd = PAID_SPEND_CAP_USD + 0.01;
+      expect(s.budget.cap_usd).toBe(50.01);
       const l = faults(s);
       expect(l).toHaveLength(1);
       expect(l[0].startsWith("cap-above-engine ")).toBe(true);

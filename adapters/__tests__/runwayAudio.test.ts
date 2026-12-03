@@ -249,7 +249,7 @@ function makeCtx(withSound = false): Ctx {
       "--plan-id", o.planId ?? PLAN_ID,
       "--out", o.out ?? out,
       "--ledger", o.ledger ?? ledger,
-      "--ceiling-usd", o.ceiling ?? "46",
+      "--ceiling-usd", o.ceiling ?? "50",
     ];
     if (o.timeout !== undefined) full.push("--timeout-seconds", o.timeout);
     full.push(...(o.extra ?? []));
@@ -458,7 +458,7 @@ describe("a57 dry run (the default)", () => {
     );
     expect(lines[1]).toContain(` input-sha256=${sha(fs.readFileSync(ctx.file))} audio-sha256=`);
     expect(lines[1]).toMatch(/ audio-sha256=[0-9a-f]{64} data-uri-chars=\d+ credits=2 estimate-usd=0\.020$/);
-    expect(lines[2]).toBe("runway-audio: spend group=all spent usd=0.000 ceiling=46 room usd=46.000 room-after usd=45.980");
+    expect(lines[2]).toBe("runway-audio: spend group=all spent usd=0.000 ceiling=50 room usd=50.000 room-after usd=49.980");
     expect(keyReader).not.toHaveBeenCalled(); // the dry run reads no key
     expect(fake.calls.length).toBe(0); // and calls nothing
     expect(stubbed).toBe(0);
@@ -482,12 +482,12 @@ describe("a57 dry run (the default)", () => {
 
   toolIt("dry spend line", async () => {
     const ctx = makeCtx(true);
-    writeLedger(ctx.ledger, [spendLine("gemini-image", 20), spendLine("elevenlabs", 25.98)]);
+    writeLedger(ctx.ledger, [spendLine("gemini-image", 20), spendLine("elevenlabs", 29.98)]);
     const fake = new FakeCaller();
     const r = await run(ctx.args(), fake);
     expect(r.code).toBe(0);
     const lines = r.out.split("\n");
-    expect(lines[2]).toBe("runway-audio: spend group=all spent usd=45.980 ceiling=46 room usd=0.020 room-after usd=0.000");
+    expect(lines[2]).toBe("runway-audio: spend group=all spent usd=49.980 ceiling=50 room usd=0.020 room-after usd=0.000");
     expect(lines[1]).toMatch(/ credits=2 estimate-usd=0\.020$/);
   });
 });
@@ -596,18 +596,18 @@ describe("a57 price and the sent sound", () => {
 describe("a57 cap", () => {
   toolIt("ceiling limit", async () => {
     const ctx = makeCtx(true);
-    writeLedger(ctx.ledger, [spendLine("gemini-image", 20), spendLine("elevenlabs", 25.98)]);
+    writeLedger(ctx.ledger, [spendLine("gemini-image", 20), spendLine("elevenlabs", 29.98)]);
     const before = snap(ctx);
-    const ok = await run(ctx.args({ ceiling: "46" }), new FakeCaller());
+    const ok = await run(ctx.args({ ceiling: "50" }), new FakeCaller());
     expect(ok.code).toBe(0);
-    expect(ok.out).toContain("ceiling=46 ");
-    for (const ceiling of ["46.01", "47"]) {
+    expect(ok.out).toContain("ceiling=50 ");
+    for (const ceiling of ["50.01", "51"]) {
       for (const extra of LIVE_ONLY) {
         const fake = new FakeCaller();
         const keyReader = jest.fn(() => KEY);
         const r = await run(ctx.args({ ceiling, extra }), fake, keyReader);
         expect([ceiling, r.code]).toEqual([ceiling, 2]);
-        expect([ceiling, r.err]).toEqual([ceiling, "usage --ceiling-usd must be above 0 and at most 46\n"]);
+        expect([ceiling, r.err]).toEqual([ceiling, "usage --ceiling-usd must be above 0 and at most 50\n"]);
         expect(keyReader).not.toHaveBeenCalled();
         expect(fake.calls.length).toBe(0);
         expect(readBytes(ctx.ledger)).toEqual(before.ledger);
@@ -617,23 +617,25 @@ describe("a57 cap", () => {
 
   toolIt("other tools' lines count", async () => {
     const over = makeCtx(true);
-    writeLedger(over.ledger, [spendLine("gemini-image", 20), spendLine("elevenlabs", 25.99)]);
+    // 49.99 is just under the cap; the 0.020 estimate crosses it
+    writeLedger(over.ledger, [spendLine("gemini-image", 20), spendLine("elevenlabs", 29.99)]);
     const before = readBytes(over.ledger);
     for (const extra of LIVE_ONLY) {
       const fake = new FakeCaller();
       const keyReader = jest.fn(() => KEY);
-      const r = await run(over.args({ ceiling: "46", extra }), fake, keyReader);
+      const r = await run(over.args({ ceiling: "50", extra }), fake, keyReader);
       expect([extra.join(" "), r.code]).toEqual([extra.join(" "), 2]);
       expect(r.err.trim().split(/\s+/)[0]).toBe("over-ceiling");
-      expect(r.err).toContain("spend record total 45.990 plus estimate 0.020 is above ceiling 46");
+      expect(r.err).toContain("spend record total 49.990 plus estimate 0.020 is above ceiling 50");
       expect(keyReader).not.toHaveBeenCalled(); // no key read
       expect(fake.calls.length).toBe(0); // no call
       expect(readBytes(over.ledger)).toEqual(before); // the record byte-equal
     }
     const exact = makeCtx(true);
-    writeLedger(exact.ledger, [spendLine("gemini-image", 20), spendLine("elevenlabs", 25.98)]);
-    const r = await run(exact.args({ ceiling: "46" }), new FakeCaller());
+    writeLedger(exact.ledger, [spendLine("gemini-image", 20), spendLine("elevenlabs", 29.98)]);
+    const r = await run(exact.args({ ceiling: "50" }), new FakeCaller());
     expect(r.code).toBe(0);
+    expect(r.out).toContain("spent usd=49.980 ceiling=50 room usd=0.020 room-after usd=0.000");
   });
 
   toolIt("unknown service", async () => {
@@ -654,11 +656,11 @@ describe("a57 cap", () => {
     const ctx = makeCtx(true);
     const fake = new FakeCaller();
     // the first check passes (no record yet); the key reader plays another tool's run that fills the cap
-    const race = racingKeyReader(ctx.ledger, `${JSON.stringify(spendLine("gemini-image", 46))}\n`);
+    const race = racingKeyReader(ctx.ledger, `${JSON.stringify(spendLine("gemini-image", 50))}\n`);
     const r = await run(ctx.args({ extra: ["--live"] }), fake, race.reader);
     expect(r.code).toBe(2);
     expect(r.err.trim().split(/\s+/)[0]).toBe("over-ceiling");
-    expect(r.err).toContain("spend record total 46.000 plus estimate 0.020 is above ceiling 46");
+    expect(r.err).toContain("spend record total 50.000 plus estimate 0.020 is above ceiling 50");
     expect(fake.calls.length).toBe(0); // no create call
     expect(race.after()).not.toBeNull();
     expect(readBytes(ctx.ledger)).toEqual(race.after()); // no attempt line of this run
@@ -1676,7 +1678,7 @@ describe("a57 fail closed", () => {
       { label: "no argument at all", argv: [] },
     );
     for (const noise of ["True", "1", "yes", ""]) cases.push({ label: `--remove-noise ${JSON.stringify(noise)}`, argv: ctx.args({ noise }) });
-    for (const ceiling of ["0", "-1", "46.01", "1e2", "abc"]) cases.push({ label: `--ceiling-usd ${ceiling}`, argv: ctx.args({ ceiling }) });
+    for (const ceiling of ["0", "-1", "50.01", "1e2", "abc"]) cases.push({ label: `--ceiling-usd ${ceiling}`, argv: ctx.args({ ceiling }) });
     for (const timeout of ["0", "1.5", "abc", "-1"]) cases.push({ label: `--timeout-seconds ${timeout}`, argv: ctx.args({ timeout }) });
     expect(cases.length).toBe(7 + 8 + 4 + 5 + 4);
     for (const c of cases) {
@@ -2032,19 +2034,19 @@ describe("a57 fail closed", () => {
 
   toolIt("over-ceiling", async () => {
     const ctx = soundCtx();
-    writeLedger(ctx.ledger, [spendLine("gemini-image", 46)]);
+    writeLedger(ctx.ledger, [spendLine("gemini-image", 50)]);
     const s = snap(ctx);
     for (const extra of LIVE_ONLY) {
       const fake = new FakeCaller();
       const keyReader = jest.fn(() => KEY);
       const r = await run(ctx.args({ extra }), fake, keyReader);
       expectRefusal(r, "over-ceiling", fake, ctx, s);
-      expect(r.err).toContain("spend record total 46.000 plus estimate 0.020 is above ceiling 46");
+      expect(r.err).toContain("spend record total 50.000 plus estimate 0.020 is above ceiling 50");
       expect(keyReader).not.toHaveBeenCalled();
     }
     // two hundredths under the cap: the estimate fits
     const fits = soundCtx();
-    writeLedger(fits.ledger, [spendLine("gemini-image", 45.98)]);
+    writeLedger(fits.ledger, [spendLine("gemini-image", 49.98)]);
     const r2 = await run(fits.args(), new FakeCaller());
     expect(r2.code).toBe(0);
     expect(r2.out).toContain("room-after usd=0.000");

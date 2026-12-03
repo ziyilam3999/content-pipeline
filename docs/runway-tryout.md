@@ -180,10 +180,10 @@ A `--live` run from a still asks for the still's look record before it reads the
 
 ## Spend cap
 
-There is one cap, USD 46, over the whole spend record.
+There is one cap, USD 50, over the whole spend record.
 The record is written and read by three tools: `video:gen`, `video:tryout` and `still:edit`.
 Every line of the record counts, whatever tool wrote it.
-`--ceiling-usd` is a ceiling on the total of the spend record for this run, at most 46.
+`--ceiling-usd` is a ceiling on the total of the spend record for this run, at most 50.
 A value under the total already spent refuses.
 The number sits in `PAID_SPEND_CAP_USD` in `adapters/videogen.ts`.
 The operator raises it when needed.

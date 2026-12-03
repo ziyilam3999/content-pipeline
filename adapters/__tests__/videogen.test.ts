@@ -625,7 +625,7 @@ describe("6 usage", () => {
       { label: "ceiling 1e9", args: ctx.args({ ceiling: "1e9" }) },
       { label: "ceiling $1", args: ctx.args({ ceiling: "$1" }) },
       { label: "ceiling 1,00", args: ctx.args({ ceiling: "1,00" }) },
-      { label: "ceiling 46.01 above the 46 cap", args: ctx.args({ ceiling: "46.01" }) },
+      { label: "ceiling 50.01 above the 50 cap", args: ctx.args({ ceiling: "50.01" }) },
     ];
     for (const c of cases) {
       const r = await run(c.args, fake);
@@ -1319,13 +1319,14 @@ describe("22 AI video cap", () => {
     expect(readBytes(ctx.ledger)).toBeNull();
   });
 
-  it("46.01 and 47 refuse usage", async () => {
+  it("50.01 and 51 refuse usage", async () => {
     const ctx = makeCtx();
     const fake = new FakeCaller();
-    for (const c of ["46.01", "47"]) {
+    for (const c of ["50.01", "51"]) {
       const r = await run(ctx.args({ ceiling: c }), fake);
       expect([c, r.code]).toEqual([c, 2]);
       expect([c, r.err.trim().split(/\s+/)[0]]).toEqual([c, "usage"]);
+      expect([c, r.err]).toEqual([c, "usage --ceiling-usd must be above 0 and at most 50\n"]);
     }
     expect(fake.calls.length).toBe(0);
   });
@@ -1486,7 +1487,7 @@ describe("25 one cap over every line", () => {
     const ctx = makeCtx();
     writeLedger(ctx.ledger, recordD());
     const fake = new FakeCaller();
-    const r = await run(ctx.args({ ceiling: "46" }), fake);
+    const r = await run(ctx.args({ ceiling: "50" }), fake);
     expect(r.code).toBe(0);
     expect(r.out).toContain("spent usd=29.580 ");
   });
@@ -1591,20 +1592,20 @@ describe("27 one spend cap", () => {
   });
 
   it("ceiling limit", async () => {
-    expect(vg.PAID_SPEND_CAP_USD).toBe(46);
+    expect(vg.PAID_SPEND_CAP_USD).toBe(50);
     const ctx = makeCtx();
     writeLedger(ctx.ledger, THREE_PAIRS);
     const before = readBytes(ctx.ledger);
-    const ok = await run(ctx.args({ ceiling: "46" }), new FakeCaller());
+    const ok = await run(ctx.args({ ceiling: "50" }), new FakeCaller());
     expect(ok.code).toBe(0);
-    expect(ok.out).toContain("ceiling=46 ");
-    for (const ceiling of ["46.01", "47"]) {
+    expect(ok.out).toContain("ceiling=50 ");
+    for (const ceiling of ["50.01", "51"]) {
       for (const extra of [[], ["--live"]] as string[][]) {
         const fake = new FakeCaller();
         const keyReader = jest.fn(() => KEY);
         const r = await run(ctx.args({ ceiling, extra }), fake, keyReader);
         expect([ceiling, r.code]).toEqual([ceiling, 2]);
-        expect(r.err).toBe("usage --ceiling-usd must be above 0 and at most 46\n");
+        expect(r.err).toBe("usage --ceiling-usd must be above 0 and at most 50\n");
         expect(keyReader).not.toHaveBeenCalled();
         expect(fake.calls.length).toBe(0);
         expect(readBytes(ctx.ledger)).toEqual(before);
@@ -1614,15 +1615,16 @@ describe("27 one spend cap", () => {
 
   it("other tools' lines count", async () => {
     const over = makeCtx();
-    writeLedger(over.ledger, [line("gemini-image", 20), line("elevenlabs", 25.59)]);
+    // 49.59 is just under the cap; the 0.42 estimate crosses it
+    writeLedger(over.ledger, [line("gemini-image", 20), line("elevenlabs", 29.59)]);
     const before = readBytes(over.ledger);
     for (const extra of [[], ["--live"]] as string[][]) {
       const fake = new FakeCaller();
       const keyReader = jest.fn(() => KEY);
-      const r = await run(over.args({ ceiling: "46", extra }), fake, keyReader);
+      const r = await run(over.args({ ceiling: "50", extra }), fake, keyReader);
       expect(r.code).toBe(2);
       expect(r.err.trim().split(/\s+/)[0]).toBe("over-ceiling");
-      expect(r.err).toContain("spend record total 45.590 plus estimate 0.420 is above ceiling 46");
+      expect(r.err).toContain("spend record total 49.590 plus estimate 0.420 is above ceiling 50");
       expect(r.err).not.toMatch(GROUP_WORDS);
       expect(keyReader).not.toHaveBeenCalled();
       expect(fake.calls.length).toBe(0);
@@ -1630,11 +1632,11 @@ describe("27 one spend cap", () => {
     }
 
     const exact = makeCtx();
-    writeLedger(exact.ledger, [line("gemini-image", 20), line("elevenlabs", 25.58)]);
-    const r = await run(exact.args({ ceiling: "46" }), new FakeCaller());
+    writeLedger(exact.ledger, [line("gemini-image", 20), line("elevenlabs", 29.58)]);
+    const r = await run(exact.args({ ceiling: "50" }), new FakeCaller());
     expect(r.code).toBe(0);
     const spend = r.out.split("\n").find((l) => l.startsWith("video-gen: spend group=all spent usd="));
-    expect(spend).toBe("video-gen: spend group=all spent usd=45.580 ceiling=46 room usd=0.420 room-after usd=0.000");
+    expect(spend).toBe("video-gen: spend group=all spent usd=49.580 ceiling=50 room usd=0.420 room-after usd=0.000");
     expect(r.out).not.toMatch(GROUP_WORDS);
   });
 
@@ -1645,15 +1647,15 @@ describe("27 one spend cap", () => {
     let after: Buffer | null = null;
     // the first check passes (no record yet); the key reader plays the other tool's run
     const keyReader = jest.fn(() => {
-      fs.appendFileSync(ctx.ledger, `${JSON.stringify(line("gemini-image", 46))}\n`);
+      fs.appendFileSync(ctx.ledger, `${JSON.stringify(line("gemini-image", 50))}\n`);
       after = readBytes(ctx.ledger);
       return KEY;
     });
-    const r = await run(live(ctx, { ceiling: "46" }), fake, keyReader);
+    const r = await run(live(ctx, { ceiling: "50" }), fake, keyReader);
     expect(keyReader).toHaveBeenCalledTimes(1);
     expect(r.code).toBe(2);
     expect(r.err.trim().split(/\s+/)[0]).toBe("over-ceiling");
-    expect(r.err).toContain("spend record total 46.000 ");
+    expect(r.err).toContain("spend record total 50.000 plus estimate 0.420 is above ceiling 50");
     expect(r.err).not.toMatch(GROUP_WORDS);
     expect(fake.calls.length).toBe(0);
     expect(after).not.toBeNull();
@@ -1701,7 +1703,7 @@ describe("27 one spend cap", () => {
       for (const extra of [[], ["--live"]] as string[][]) {
         const fake = new FakeCaller();
         fake.gen = async () => okReply();
-        const r = await run(ctx.args({ ceiling: "46", extra }), fake);
+        const r = await run(ctx.args({ ceiling: "50", extra }), fake);
         expect([label, r.code]).toEqual([label, 2]);
         expect([label, r.err.trim().split(/\s+/)[0]]).toEqual([label, "ledger-unreadable"]);
         expect([label, fake.calls.length]).toEqual([label, 0]);
