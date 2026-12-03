@@ -136,7 +136,7 @@ least 1. A 6 s line is 2 credits (USD 0.020), a 10.03 s line is 4 (USD 0.040).
   those runs, not from the price page.
 - About 21 s of 44.1 kHz stereo sound is the most that fits the data URI limit.
 - The voice list is a copy of 2026-11-26, and one voice of it was heard.
-- There is one cap, USD 46, over the whole record, where each line counts, the lines of other
+- There is one cap, USD 50, over the whole record, where each line counts, the lines of other
   tools too. The number sits in `PAID_SPEND_CAP_USD` of `adapters/videogen.ts`; the operator
   raises it. A raise also changes the tests `ceiling limit` and `dry spend line` of
   `adapters/__tests__/runwayAudio.test.ts` and the cap figure of this page.

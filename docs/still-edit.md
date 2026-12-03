@@ -7,22 +7,22 @@ default; `--live` sends at most one POST, to the plan's model, at
 (header `x-goog-api-key`, that host only, no retry inside a run).
 
     npm run still:edit -- --plan tools/still-edit-plan.json --item ai-4-no-pillars \
-      --in <png or jpeg> --out <dir> --ledger <file> --ceiling-usd 46 [--timeout-seconds <n>] [--live]
+      --in <png or jpeg> --out <dir> --ledger <file> --ceiling-usd 50 [--timeout-seconds <n>] [--live]
 
 - `--plan <file>` — the run plan (prompts are plan data, never code); one run handles one `--item`.
 - `--item <id>` — one item of the plan; `needs_input` true requires `--in`, false refuses it.
 - `--out <dir>` / `--ledger <file>` — where the image and the spend lines go (outside the repo, or in its `out/`).
-- `--ceiling-usd <n>` — a ceiling on the total of the spend record for this run, at most 46
+- `--ceiling-usd <n>` — a ceiling on the total of the spend record for this run, at most 50
   (see Spend cap).
 - `--in <png or jpeg>` — the still to edit; PNG or JPEG by its first bytes, at most 8 MB (a guess), no symlink.
 - `--timeout-seconds <n>` — the call limit (default 120). `--live` — send the one call.
 
 ## Spend cap
 
-There is one cap, USD 46, over the whole spend record.
+There is one cap, USD 50, over the whole spend record.
 The record is written and read by three tools: `video:gen`, `video:tryout` and `still:edit`.
 Every line of the record counts, whatever tool wrote it.
-`--ceiling-usd` is a ceiling on the total of the spend record for this run, at most 46.
+`--ceiling-usd` is a ceiling on the total of the spend record for this run, at most 50.
 A value under the total already spent refuses.
 The number sits in `PAID_SPEND_CAP_USD` in `adapters/videogen.ts`.
 The operator raises it when needed.

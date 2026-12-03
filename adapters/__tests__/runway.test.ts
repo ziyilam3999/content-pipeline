@@ -358,13 +358,17 @@ describe("t2 cap", () => {
     expect(r.out).toContain("usd=9.360");
   });
 
-  it("--ceiling-usd 46.01 and 47 refuse usage; the ceiling is required", async () => {
+  it("--ceiling-usd 50.01 and 51 refuse usage with the one usage line; the ceiling is required", async () => {
     const ctx = makeCtx();
     const fake = new FakeCaller();
-    for (const c of ["46.01", "47", "0", "-1", "1e9", "NaN"]) {
+    for (const c of ["50.01", "51", "0", "-1", "1e9", "NaN"]) {
       const r = await run(ctx.args({ ceiling: c }), fake);
       expect([c, r.code]).toEqual([c, 2]);
       expect([c, r.err.trim().split(/\s+/)[0]]).toEqual([c, "usage"]);
+    }
+    for (const c of ["50.01", "51"]) {
+      const r = await run(ctx.args({ ceiling: c }), fake);
+      expect([c, r.err]).toEqual([c, "usage --ceiling-usd must be above 0 and at most 50\n"]);
     }
     const r2 = await run(ctx.args({ drop: ["--ceiling-usd"] }), fake);
     expect(r2.code).toBe(2);
@@ -443,16 +447,16 @@ describe("t3b one spend cap", () => {
     const ctx = makeCtx();
     writeLedger(ctx.ledger, [spendLine("runway", 0.54)]);
     const before = readBytes(ctx.ledger);
-    const ok = await run(ctx.args({ ceiling: "46" }), new FakeCaller());
+    const ok = await run(ctx.args({ ceiling: "50" }), new FakeCaller());
     expect(ok.code).toBe(0);
-    expect(ok.out).toContain("ceiling=46 ");
-    for (const ceiling of ["46.01", "47"]) {
+    expect(ok.out).toContain("ceiling=50 ");
+    for (const ceiling of ["50.01", "51"]) {
       for (const extra of [[], ["--live"]] as string[][]) {
         const fake = new FakeCaller();
         const keyReader = jest.fn(() => KEY);
         const r = await run(ctx.args({ ceiling, clip: CLIP, extra }), fake, keyReader);
         expect([ceiling, r.code]).toEqual([ceiling, 2]);
-        expect(r.err).toBe("usage --ceiling-usd must be above 0 and at most 46\n");
+        expect(r.err).toBe("usage --ceiling-usd must be above 0 and at most 50\n");
         expect(keyReader).not.toHaveBeenCalled();
         expect(fake.calls.length).toBe(0);
         expect(readBytes(ctx.ledger)).toEqual(before);
@@ -462,15 +466,16 @@ describe("t3b one spend cap", () => {
 
   it("other tools' lines count", async () => {
     const over = makeCtx();
-    writeLedger(over.ledger, [spendLine("gemini-image", 20), spendLine("elevenlabs", 25.47)]);
+    // 49.47 is just under the cap; the 0.54 clip estimate crosses it
+    writeLedger(over.ledger, [spendLine("gemini-image", 20), spendLine("elevenlabs", 29.47)]);
     const before = readBytes(over.ledger);
     for (const extra of [[], ["--live"]] as string[][]) {
       const fake = new FakeCaller();
       const keyReader = jest.fn(() => KEY);
-      const r = await run(over.args({ ceiling: "46", clip: CLIP, extra }), fake, keyReader);
+      const r = await run(over.args({ ceiling: "50", clip: CLIP, extra }), fake, keyReader);
       expect(r.code).toBe(2);
       expect(r.err.trim().split(/\s+/)[0]).toBe("over-ceiling");
-      expect(r.err).toContain("spend record total 45.470 plus planned 0.540 is above ceiling 46");
+      expect(r.err).toContain("spend record total 49.470 plus planned 0.540 is above ceiling 50");
       expect(r.err).not.toMatch(GROUP_WORDS);
       expect(keyReader).not.toHaveBeenCalled();
       expect(fake.calls.length).toBe(0);
@@ -478,11 +483,11 @@ describe("t3b one spend cap", () => {
     }
 
     const exact = makeCtx();
-    writeLedger(exact.ledger, [spendLine("gemini-image", 20), spendLine("elevenlabs", 25.46)]);
-    const r = await run(exact.args({ ceiling: "46", clip: CLIP }), new FakeCaller());
+    writeLedger(exact.ledger, [spendLine("gemini-image", 20), spendLine("elevenlabs", 29.46)]);
+    const r = await run(exact.args({ ceiling: "50", clip: CLIP }), new FakeCaller());
     expect(r.code).toBe(0);
     const spend = r.out.split("\n").find((l) => l.startsWith("runway: spend group=all spent usd="));
-    expect(spend).toBe("runway: spend group=all spent usd=45.460 ceiling=46 room usd=0.540 room-after usd=0.000");
+    expect(spend).toBe("runway: spend group=all spent usd=49.460 ceiling=50 room usd=0.540 room-after usd=0.000");
     expect(r.out).not.toMatch(GROUP_WORDS);
   });
 
@@ -492,15 +497,15 @@ describe("t3b one spend cap", () => {
     let after: Buffer | null = null;
     // the first check passes (no record yet); the key reader plays the other tool's run
     const keyReader = jest.fn(() => {
-      fs.appendFileSync(ctx.ledger, `${JSON.stringify(spendLine("gemini-image", 46))}\n`);
+      fs.appendFileSync(ctx.ledger, `${JSON.stringify(spendLine("gemini-image", 50))}\n`);
       after = readBytes(ctx.ledger);
       return KEY;
     });
-    const r = await run(ctx.args({ ceiling: "46", clip: CLIP, extra: ["--live"] }), fake, keyReader);
+    const r = await run(ctx.args({ ceiling: "50", clip: CLIP, extra: ["--live"] }), fake, keyReader);
     expect(keyReader).toHaveBeenCalledTimes(1);
     expect(r.code).toBe(2);
     expect(r.err.trim().split(/\s+/)[0]).toBe("over-ceiling");
-    expect(r.err).toContain("spend record total 46.000 plus estimate 0.540 is above ceiling 46");
+    expect(r.err).toBe("over-ceiling spend record total 50.000 plus estimate 0.540 is above ceiling 50\n");
     expect(r.err).not.toMatch(GROUP_WORDS);
     expect(fake.calls.length).toBe(0);
     expect(after).not.toBeNull();
@@ -547,7 +552,7 @@ describe("t3b one spend cap", () => {
       const before = readBytes(ctx.ledger);
       for (const extra of [[], ["--live"]] as string[][]) {
         const fake = new FakeCaller();
-        const r = await run(ctx.args({ ceiling: "46", clip: CLIP, extra }), fake);
+        const r = await run(ctx.args({ ceiling: "50", clip: CLIP, extra }), fake);
         expect([label, r.code]).toEqual([label, 2]);
         expect([label, r.err.trim().split(/\s+/)[0]]).toEqual([label, "ledger-unreadable"]);
         expect([label, fake.calls.length]).toEqual([label, 0]);
