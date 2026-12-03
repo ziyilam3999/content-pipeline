@@ -593,7 +593,7 @@ describe("a69 checkLook", () => {
     expect(sl.checkLook(dir, sha)).toEqual({ state: "ok", version: sl.LOOK_CHECKLIST_VERSION });
   });
 
-  it("a hand record with yes on each line, a film, an item and references that hold together passes", () => {
+  it("a hand record with yes on each line and a named person passes", () => {
     const dir = mkTmp();
     const base = {
       schema: "still-look/2",

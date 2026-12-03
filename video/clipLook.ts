@@ -249,6 +249,7 @@ function refFieldsFault(o: Json): string | null {
   if (!isSlug(o.item)) return "the record names no item";
   if (!PLACES.includes(o.place as string)) return `the place of the record is not one of ${PLACES.join(", ")}`;
   if (o.place_ref_sha256 !== null && !isSha(o.place_ref_sha256)) return "the place reference of the record is not a sha256";
+  if (o.place === "other" && o.place_ref_sha256 !== null) return "a record of place other holds a place reference";
   if (o.place !== "other" && o.place_ref_sha256 === null) return "a record of a car-park shot holds no place reference";
   if (!Array.isArray(o.people) || o.people.some((p) => typeof p !== "string") || new Set(o.people).size !== o.people.length) {
     return "the people of the record are not a list of distinct ids";

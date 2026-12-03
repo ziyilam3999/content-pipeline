@@ -17,7 +17,7 @@
  * clause on a car-park shot and holds no clash word of the declared layout. The check reads the
  * words of a prompt, not a picture.
  *
- * A71 (ticket 8b): each place a shot shows has one reference still (`place_refs`) and each
+ * A70 (ticket 8b): each place a shot shows has one reference still (`place_refs`) and each
  * made-up person of the film one (`cast`); a shot names the people it shows (`people`). The
  * still and clip looks set a shot beside those references (docs/getspace-still-look.md).
  */

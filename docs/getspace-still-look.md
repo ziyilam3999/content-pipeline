@@ -1,6 +1,6 @@
 # GetSpace still look (row A70)
 
-A look record says that a named person looked at one start still under the nine lines below, at
+A look record says that a named person looked at one start still under the look lines below, at
 a time, beside the film's reference still of its place and of each person it shows. It is a claim
 by that person: it does not prove a look.
 
@@ -10,7 +10,7 @@ record of another checklist version refuses with `look-stale`; an image with no 
 record for its sha256 (missing `--look`, missing file, or a record that fails on content)
 refuses with `still-not-looked`.
 
-## The nine lines
+## The look lines
 
 | id | na | line |
 | --- | --- | --- |
@@ -24,9 +24,9 @@ refuses with `still-not-looked`.
 | S8 | people | Each person matches the character reference shown beside them: same face, hair, body shape and clothes. |
 | S9 | bays | Every parking bay in view is taken by a car (no empty bay), and the pillars match the place reference frame (same count and paint). |
 
-- checklist version `3a32bc30a2b0`: the first 12 hex of the sha256 of the nine line texts
+- checklist version `3a32bc30a2b0`: the first 12 hex of the sha256 of the line texts
   joined by LF. `adapters/stillLook.ts` computes it from its own copy of the lines; this
-  page holds the same nine lines, and a test holds the two together.
+  page holds the same look lines, and a test holds the two together.
 - A record of another checklist version reads as stale. The paid commands refuse it with
   `look-stale`: look at the still again and ack it under the current lines. A record of A69
   (`still-look/1`) reads as stale the same way.
@@ -124,7 +124,8 @@ named is of the bytes the record names.
 }
 ```
 
-In each picture the two stills are scaled to one height, the lesser of their two. The stdout
+In each sheet picture, all pictures in it are scaled to one height, the least height among them
+(an even number of pixels). The stdout
 holds one line per person to match, `cast row <n>: <person id> <name>`, then
 `still-look: wrote <refsheet> still-sha256=<sha>`.
 
@@ -187,7 +188,7 @@ record.
   names a film and an item, its references hold together, `by` and `time` are non-blank, and
   its answers follow the rules above against the record's own place and people. The commands
   read the content of the file, not its name.
-- The references hold together when the place is one of the spec's places; the place reference
+- The references hold together when the place is one of the places in the code's place list; the place reference
   is `null` or a sha256, and `null` for place `other`; the people are distinct ids; and the
   character references hold one sha256 per person, or none for a person's own reference still.
 - The refusal comes before the key is read: no attempt line, no call, the spend record as it
@@ -208,6 +209,11 @@ record.
 - The paid commands hold no film spec, so they take the place and the people of a record as
   they are written: a hand-written record can lie about place and people. The sheet and the ack
   are the record's way in.
+- `video:tryout`, `video:gen` and `clip:edit` hold no film spec, so they do not compare a
+  record's `place_ref_sha256` or `cast_ref_sha256` with the current reference: a re-made
+  reference still means each still and clip of that place or person is looked again.
+- The sheets follow the spec's lists, not faces: a person the picture shows but `people` leaves
+  out gets no row on the cast sheet (the S8 or C6 answer is the guard).
 - A reference still is tied by the sha256 of its one passing record. Ack the reference still
   again from other bytes and the sheets made from the old one refuse at the ack with
   `sheet-missing`: make them again.

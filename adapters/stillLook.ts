@@ -827,7 +827,8 @@ function msg(e: unknown): string {
 export function runStillLook(argv: string[]): CliResult {
   try {
     if (argv[0] === "sheet") return makeStillSheet(parseSheetArgs(argv));
-    return ackLook(parseAckArgs(argv));
+    if (argv[0] === "ack") return ackLook(parseAckArgs(argv));
+    throw new Refusal("usage", `unknown verb ${argv[0] ?? "(none)"}\n${SHEET_USAGE}\n${ACK_USAGE}`);
   } catch (e) {
     if (e instanceof Refusal) return { code: 2, out: "", err: `${e.message}\n` };
     return { code: 1, out: "", err: `still-look: error: ${msg(e)}\n` };

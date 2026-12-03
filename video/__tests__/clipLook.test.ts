@@ -422,14 +422,6 @@ describe("clip:look verdict on content", () => {
       ["a waived entry with no by name", { answers: { ...YES_ALL, C4: "waived" }, waived: [{ line: "C4", by: "", reason: "made-up reason" }] }, /line C4: the waive holds no by name/],
       ["waived with no waive", { answers: { ...YES_ALL, C4: "waived" }, waived: [] }, /line C4: waived with no waive/],
       ["a waive on a line answered yes", { answers: YES_ALL, waived: [{ line: "C4", by: "made-up looker", reason: "made-up reason" }] }, /line C4: a waive is given but the answer is yes/],
-      // the reference fields of clip-look/2 (each na case with cars: [], so the car-only rule would let it through)
-      ["na on C3 with a place reference", { place: "car-park", place_ref_sha256: "ab".repeat(32), answers: { ...YES_ALL, C3: "na" } }, /line C3: na is taken on a shot with a place reference/],
-      ["na on C7 in the car park", { place: "car-park", place_ref_sha256: "ab".repeat(32), answers: { ...YES_ALL, C7: "na" } }, /line C7: na is taken on a car-park shot/],
-      ["na on C6 with a person", { people: ["p1"], cast_ref_sha256: { p1: "cd".repeat(32) }, answers: { ...YES_ALL, C6: "na" } }, /line C6: na is taken on a shot with a person to match/],
-      ["place car-park with a null place reference", { place: "car-park" }, /car-park shot holds no place reference/],
-      ["no film", { film: "" }, /names no film/],
-      ["people that are not a list", { people: "p1" }, /list of distinct ids/],
-      ["no character reference for one person", { people: ["p1"] }, /do not match its people/],
     ];
     for (const [named, over, fault] of faults) {
       const v = verdictOf(over);
@@ -446,6 +438,54 @@ describe("clip:look verdict on content", () => {
     expect(
       verdictOf({ answers: { ...YES_ALL, C4: "waived" }, waived: [{ line: "C4", by: "made-up looker", reason: "made-up reason" }] }),
     ).toEqual({ state: "ok", version: CLIP_CHECKLIST_VERSION });
+  });
+
+  test("(8) hostile clip-look/2: na on C3 with place car-park refuses clip-not-looked", () => {
+    const v = verdictOf({ place: "car-park", place_ref_sha256: "ab".repeat(32), answers: { ...YES_ALL, C3: "na" } });
+    expect(v.state).toBe("missing");
+    expect((v as { detail: string }).detail).toMatch(/line C3: na is taken on a shot with a place reference/);
+  });
+
+  test("(8) hostile clip-look/2: na on C7 with place car-park refuses clip-not-looked", () => {
+    const v = verdictOf({ place: "car-park", place_ref_sha256: "ab".repeat(32), answers: { ...YES_ALL, C7: "na" } });
+    expect(v.state).toBe("missing");
+    expect((v as { detail: string }).detail).toMatch(/line C7: na is taken on a car-park shot/);
+  });
+
+  test("(8) hostile clip-look/2: na on C6 with people refuses clip-not-looked", () => {
+    const v = verdictOf({ people: ["p1"], cast_ref_sha256: { p1: "cd".repeat(32) }, answers: { ...YES_ALL, C6: "na" } });
+    expect(v.state).toBe("missing");
+    expect((v as { detail: string }).detail).toMatch(/line C6: na is taken on a shot with a person to match/);
+  });
+
+  test("(8) hostile clip-look/2: place car-park with a null place_ref_sha256 refuses clip-not-looked", () => {
+    const v = verdictOf({ place: "car-park" });
+    expect(v.state).toBe("missing");
+    expect((v as { detail: string }).detail).toMatch(/car-park shot holds no place reference/);
+  });
+
+  test("(8) hostile clip-look/2: place other with a non-null place_ref_sha256 refuses clip-not-looked", () => {
+    const v = verdictOf({ place: "other", place_ref_sha256: "ab".repeat(32) });
+    expect(v.state).toBe("missing");
+    expect((v as { detail: string }).detail).toMatch(/place other holds a place reference/);
+  });
+
+  test("(8) hostile clip-look/2: no film refuses clip-not-looked", () => {
+    const v = verdictOf({ film: "" });
+    expect(v.state).toBe("missing");
+    expect((v as { detail: string }).detail).toMatch(/names no film/);
+  });
+
+  test("(8) hostile clip-look/2: people not a list refuses clip-not-looked", () => {
+    const v = verdictOf({ people: "p1" });
+    expect(v.state).toBe("missing");
+    expect((v as { detail: string }).detail).toMatch(/list of distinct ids/);
+  });
+
+  test("(8) hostile clip-look/2: cast_ref_sha256 {} with one person refuses clip-not-looked", () => {
+    const v = verdictOf({ people: ["p1"] });
+    expect(v.state).toBe("missing");
+    expect((v as { detail: string }).detail).toMatch(/do not match its people/);
   });
 
   test("(6s) a record of another checklist version is stale, before its content is read", () => {
