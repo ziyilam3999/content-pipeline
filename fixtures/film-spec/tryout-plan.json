@@ -1,0 +1,37 @@
+{
+  "plan_id": "example-tryout-plan",
+  "price_read": "2026-12-03",
+  "usd_per_credit": 0.01,
+  "models": {
+    "example-model": {
+      "prompt_text_max": 1000,
+      "prompt_text_min": 2,
+      "ratios": ["9:16"],
+      "durations": [5],
+      "audio_flag": false,
+      "credits_per_second": { "9:16": { "false": 5, "true": 5 } }
+    }
+  },
+  "clips": [
+    {
+      "id": "clip-a",
+      "shot": "example",
+      "model": "example-model",
+      "endpoint": "image_to_video",
+      "seconds": 5,
+      "ratio": "9:16",
+      "audio": false,
+      "prompt": "One continuous shot from the passenger footwell: the door opens slowly into the clear space beside the car. No text on screen."
+    },
+    {
+      "id": "clip-b",
+      "shot": "example",
+      "model": "example-model",
+      "endpoint": "image_to_video",
+      "seconds": 5,
+      "ratio": "9:16",
+      "audio": false,
+      "prompt": "One continuous shot from the passenger footwell: the door closes again. No text on screen."
+    }
+  ]
+}

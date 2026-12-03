@@ -1,0 +1,22 @@
+{
+  "plan_id": "example-still-plan",
+  "model": "example-image-model",
+  "price_usd_per_call": 0.04,
+  "price_read": "2026-12-03",
+  "items": [
+    {
+      "id": "car-a",
+      "shot": "example",
+      "needs_input": false,
+      "aspect_ratio": "9:16",
+      "prompt": "Photorealistic view from the passenger footwell of a parked hatchback in an indoor car park, soft grey daylight, portrait format. The driver sits on the right side of the car and the pillar is on the left side of the car; the car door has room to open. No licence plate is visible on any car; no brand logos, badges or readable text anywhere."
+    },
+    {
+      "id": "no-car-a",
+      "shot": "example",
+      "needs_input": false,
+      "aspect_ratio": "9:16",
+      "prompt": "Photorealistic empty walkway of an indoor car park, plain grey floor, soft grey daylight, portrait format. No licence plate is visible on any car; no brand logos, badges or readable text anywhere."
+    }
+  ]
+}

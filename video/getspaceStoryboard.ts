@@ -104,7 +104,7 @@ const HIDE_WORDS: Record<string, string[]> = {
 // a group that cites one of these holds no digit anywhere (borrowing, penalty, cancel compensation)
 const NO_NUMBER_IDS = ["H-04", "H-05", "H-06", "H-16", "S-14"];
 
-const NUMBER_WORDS = new Set([
+export const NUMBER_WORDS = new Set([
   "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve",
   "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen", "twenty", "thirty",
   "forty", "fifty", "sixty", "hundred", "twice", "half",
@@ -113,7 +113,7 @@ const NUMBER_WORDS = new Set([
 const BANNED_RE = /(?<![a-z])(seamless|unlock|revolution|game-changer|every|always|never)/i;
 const SERVICE_RE = /gs-[a-z]/i;
 const URL_RE = /h[t]tps?:|www[.]|[.](com|io|my|dart)(?![a-z])/i;
-const HOME_RE = /\/U[s]ers\/|\/h[o]me\/|[~]\//;
+export const HOME_RE = /\/U[s]ers\/|\/h[o]me\/|[~]\//;
 const MONEY_WORD_RE = /(?<![a-z])(rm|usd|myr|sen|ringgit|dollars?|cents?)(?![a-z])/i;
 
 const ID_GROUP_RE = /^\[[SGHO]-\d{2}(, [SGHO]-\d{2})*\]$/;

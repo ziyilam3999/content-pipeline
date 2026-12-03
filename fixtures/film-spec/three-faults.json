@@ -1,0 +1,57 @@
+{
+  "schema": "film-spec/1",
+  "film": { "slug": "example-film", "width": 720, "height": 1280, "fps": 30, "max_seconds": 20 },
+  "budget": { "ledger": "example-spend.jsonl", "cap_usd": 1, "reserve_usd": 0.1 },
+  "beats": [
+    { "n": 1, "kind": "card", "seconds": 3, "line": "line-1" },
+    { "n": 2, "kind": "clip", "source": "clip-a", "seconds": 5, "caption": "cap-1" },
+    { "n": 3, "kind": "screen", "source": "screen-a", "seconds": 4, "caption": "cap-2" },
+    { "n": 4, "kind": "clip-inset", "source": "clip-b", "inset_screen": "screen-a", "seconds": 5 },
+    { "n": 5, "kind": "card", "seconds": 4, "line": "line-2" }
+  ],
+  "lines": [
+    { "id": "line-1", "words": "The car waits with its door shut.", "language": "en", "voice": "example-voice" },
+    { "id": "line-2", "words": "The door swings open into the clear space beside it.", "language": "en", "voice": "example-voice" }
+  ],
+  "captions": [
+    { "id": "cap-1", "text": "Door opens (said in Malay)" },
+    { "id": "cap-2", "text": "Clear space beside the car" }
+  ],
+  "stills": [
+    {
+      "id": "car-a",
+      "scene": "car",
+      "driver_side": "right",
+      "pillar_side": "left",
+      "door_room": "yes",
+      "prompt": "Photorealistic view from the passenger footwell of a parked hatchback in an indoor car park, soft grey daylight, portrait format. The driver sits on the right side of the car and the pillar is on the left side of the car; the car door has room to open. No licence plate is visible on any car; no brand logos, badges or readable text anywhere.",
+      "price_usd": 0.04
+    },
+    {
+      "id": "no-car-a",
+      "scene": "no-car",
+      "prompt": "Photorealistic empty walkway of an indoor car park, plain grey floor, soft grey daylight, portrait format.",
+      "price_usd": 0.04
+    }
+  ],
+  "clips": [
+    {
+      "id": "clip-a",
+      "start_still": "car-a",
+      "prompt": "One continuous shot from the passenger footwell: the door opens slowly into the clear space beside the car. No text on screen.",
+      "seconds": 5,
+      "model": "example-model",
+      "price_usd": 0.25
+    },
+    {
+      "id": "clip-b",
+      "start_still": "car-a",
+      "prompt": "One continuous shot from the passenger footwell: the door closes again. No text on screen.",
+      "seconds": 5,
+      "model": "example-model",
+      "price_usd": 0.25
+    }
+  ],
+  "screens": [{ "id": "screen-a" }],
+  "facts": []
+}
