@@ -616,8 +616,6 @@ async function liveRun(a: RunwayArgs, b: RunwayBuilt, deps?: RunwayDeps): Promis
 
   // the look gate (A69): an unlooked still refuses here, before the key read, the lock and
   // the attempt line
-  // the look gate (A69): an unlooked still refuses here, before the key read, the lock and
-  // the attempt line
   for (const l of b.looks) {
     const refusal = lookRefusal(l.what, l.sha, l.v);
     if (refusal) throw refusal;

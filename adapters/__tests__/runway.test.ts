@@ -2513,6 +2513,10 @@ describe("a69 look gate", () => {
     const h = await live(still);
     await expectLookRefusal(h, "still-not-looked", sha(changed));
     expect(sha(changed)).not.toBe(sha(FIRST));
+    // renaming FIRST's record file to the changed still's sha256 still refuses on content still_sha256
+    const look = mkTmp();
+    fs.copyFileSync(path.join(LOOK_DIR, `${sha(FIRST)}.look.json`), path.join(look, `${sha(changed)}.look.json`));
+    await expectLookRefusal(await live(still, { look }), "still-not-looked", sha(changed));
   });
 
   // ── (6) the last frame ───────────────────────────────────────────────────────────────

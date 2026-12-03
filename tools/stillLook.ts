@@ -3,8 +3,8 @@
  * (run with: npm run still:look -- ack and the options below).
  * Required:
  *   --still <file> — the start still a paid clip is made from (PNG or JPEG)
- *   --scene <car|no-car> — car: the six lines are answered yes; no-car: the four car-only
- *     lines may take na
+ *   --scene <car|no-car> — car: lines are answered yes or waived; no-car: the four car-only
+ *     lines may also take na
  *   --answers <file> — JSON of line id to answer: yes, na or waived
  *   --by <name> — the person who looked at the still
  *   --out <dir> — the look folder the record is written to (outside any repo)

@@ -4,8 +4,10 @@ A look record says that a named person looked at one start still under the six l
 at a time. It is a claim by that person: it does not prove a look.
 
 The paid commands that ask for the record are `video:tryout` (`--still`, and `--last-still`)
-and `video:gen` (`--first-frame`, `--ref`), each with `--look <dir>`. A `--live` run refuses
-with `still-not-looked` while one image it sends has no passing record for its sha256.
+and `video:gen` (`--first-frame`, `--ref`), each with `--look <dir>`. On a `--live` run, a
+record of another checklist version refuses with `look-stale`; an image with no passing
+record for its sha256 (missing `--look`, missing file, or a record that fails on content)
+refuses with `still-not-looked`.
 
 ## The six lines
 
@@ -81,9 +83,9 @@ record.
   too. A clip with no still (`text_to_video`) needs none.
 - `video:gen`: `--look <dir>` names the look folder. A `--live` run needs a passing record
   of each image it sends (`--first-frame`, `--ref`).
-- A record passes when its schema, its still sha256 and its checklist version are right and
-  its answers follow the rules above. The commands read the content of the file, not its
-  name.
+- A record passes when its schema, its still sha256 and its checklist version are right,
+  `by` and `time` are non-blank, and its answers follow the rules above. The commands read
+  the content of the file, not its name.
 - The refusal comes before the key is read: no attempt line, no call, the spend record as it
   was. The text names the sha256 of the image.
 - The dry run of `video:tryout` prints one line per still,
