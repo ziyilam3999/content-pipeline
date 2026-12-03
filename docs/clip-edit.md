@@ -118,7 +118,7 @@ check (`ffmpeg-missing`) and in `check` before `output-missing`:
 - `clip-not-looked: source <id> sha256=<sha>: ...` — no passing clip look record for the sha256
   of the source: no `--clip-look`, a folder with no record file, a record of another schema or
   clip, or one that fails on content. It is given when no source is stale, for the first source
-  in spec order without a record.
+  in spec order without a passing record.
 
 The order of a run on its `ai-clip` sources is: the spend codes (`spend-missing`,
 `spend-unreadable`, `not-in-spend`, `spend-not-video`, `spend-hash-mismatch`), then
@@ -166,8 +166,8 @@ Each recorded-clip source of the spec is asked, in spec order, also one that `--
 unused; the line names the first whose list is not ready. The line is given in the per-source pass,
 right after `not-in-intake` of the same source: after `spend-missing` and `spend-unreadable`, and
 before the spend codes of an `ai-clip` source (`not-in-spend`, `spend-not-video`,
-`spend-hash-mismatch`). An `ai-clip` source is not asked for a check list, and `check` takes no
-`--intake` and reads no check list.
+`spend-hash-mismatch`) and the clip look codes (`clip-look-stale`, `clip-not-looked`). An `ai-clip`
+source is not asked for a check list, and `check` takes no `--intake` and reads no check list.
 
 The ready rule reads the `source_path` of the intake record and the file it names: the bytes there
 must still hash to the recorded sha256. An intake record written by hand needs that key, naming a

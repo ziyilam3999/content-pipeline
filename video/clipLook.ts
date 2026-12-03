@@ -120,7 +120,8 @@ export function clipLookFault(answers: unknown, waived: unknown, cars: unknown, 
   for (const id of Object.keys(a)) {
     if (!known.has(id)) return `line ${id} is not a line of the checklist`;
   }
-  const noCar = !Array.isArray(cars) || cars.length === 0;
+  if (!Array.isArray(cars)) return "the record holds no cars list";
+  const noCar = cars.length === 0;
   const waivers = new Map<string, { by: string; reason: string }>();
   for (const w of asArr(waived)) {
     const o = asObj(w);
@@ -203,9 +204,13 @@ export function clipLookRecordFault(raw: unknown, sha: string, lines: readonly C
   if (!isNum(d) || !isNum(f)) return "the duration or the frame rate of the record is not a number";
   const rule = probeRuleFault(d, f);
   if (rule !== null) return rule;
-  const times = frameTimes(d, f);
   const got = Array.isArray(o.frame_times) ? o.frame_times : [];
-  if (got.length !== times.length || got.some((t, i) => !isNum(t) || Math.abs(t - times[i]) > 1e-6)) {
+  const expectedCount = Math.max(MIN_FRAMES, Math.ceil((d - 1 / f) / MAX_GAP_S) + 1);
+  if (got.length !== expectedCount) {
+    return `the frame times are not the ${expectedCount} times of the rule for a clip of ${d} s at ${f} fps`;
+  }
+  const times = frameTimes(d, f);
+  if (got.some((t, i) => !isNum(t) || Math.abs(t - times[i]) > 1e-6)) {
     return `the frame times are not the ${times.length} times of the rule for a clip of ${d} s at ${f} fps`;
   }
   const shas = Array.isArray(o.frame_sha256) ? o.frame_sha256 : [];
@@ -238,8 +243,11 @@ export function checkClipLook(lookDir: string | undefined, sha: string, lines: r
   const o = asObj(raw);
   if (o.schema !== CLIP_LOOK_SCHEMA) return { state: "missing", detail: "the record there is of another schema" };
   if (o.clip_sha256 !== sha) return { state: "missing", detail: "the record there is of another clip" };
+  if (typeof o.checklist_version !== "string" || o.checklist_version.trim() === "") {
+    return { state: "missing", detail: "the record holds no checklist version" };
+  }
   const version = checklistVersion(lines);
-  if (o.checklist_version !== version) return { state: "stale", recordVersion: String(o.checklist_version) };
+  if (o.checklist_version !== version) return { state: "stale", recordVersion: o.checklist_version };
   const fault = clipLookRecordFault(o, sha, lines);
   if (fault !== null) return { state: "missing", detail: `the record does not pass: ${fault}` };
   return { state: "ok", version };
@@ -415,7 +423,8 @@ export function makeSheet(a: SheetArgs): CliResult {
   const framesDir = path.join(outReal, `${sha}.frames`);
   const sheetFile = path.join(outReal, `${sha}.sheet.png`);
   const sidecarFile = path.join(outReal, sheetFileName(sha));
-  for (const p of [framesDir, sheetFile, sidecarFile]) {
+  const staging = path.join(outReal, `.${sha}.frames.part`);
+  for (const p of [framesDir, sheetFile, sidecarFile, staging]) {
     if (fs.existsSync(p)) throw new Refusal("sheet-exists", `${path.basename(p)} is already in the out folder; move the old sheet away to make a new one`);
   }
   const { durationS, fps } = probeClip(name, a.clip);
@@ -423,7 +432,6 @@ export function makeSheet(a: SheetArgs): CliResult {
   const ffmpeg = resolveSystemFfmpeg();
   const { cols, rows } = sheetGrid(times.length);
   const pad = Math.max(2, String(times.length - 1).length);
-  const staging = path.join(outReal, `.${sha}.frames.part`);
   const written: string[] = [];
   try {
     fs.mkdirSync(staging);

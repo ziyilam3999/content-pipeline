@@ -350,6 +350,34 @@ describe("clip:look verdict on content", () => {
     expect(checkClipLook(dir, SHA, changed)).toEqual({ state: "stale", recordVersion: CLIP_CHECKLIST_VERSION });
     expect(clipLookRecordFault(passingClipLook(SHA), SHA)).toBeNull();
   });
+
+  test("(6x) a hand record with a huge duration_s refuses clip-not-looked without throwing RangeError", () => {
+    const v = verdictOf({ duration_s: 1e12 });
+    expect(v.state).toBe("missing");
+    expect((v as { detail: string }).detail).toMatch(/frame times are not/);
+  });
+
+  test("(6y) a record with no checklist_version reads as clip-not-looked, not clip-look-stale", () => {
+    const dir = tmp("no-version");
+    const rec = passingClipLook(SHA) as Record<string, unknown>;
+    delete rec.checklist_version;
+    fs.writeFileSync(path.join(dir, `${SHA}.cliplook.json`), `${JSON.stringify(rec, null, 2)}\n`);
+    const v = checkClipLook(dir, SHA);
+    expect(v.state).toBe("missing");
+    expect((v as { detail: string }).detail).toMatch(/checklist version/);
+  });
+
+  test("(6z) a record whose cars is not an array refuses clip-not-looked even with na on C1/C2/C5", () => {
+    for (const cars of [null, "none", {}, undefined]) {
+      const dir = tmp("bad-cars");
+      const rec = { ...passingClipLook(SHA), answers: NA_CAR, cars } as Record<string, unknown>;
+      if (cars === undefined) delete rec.cars;
+      fs.writeFileSync(path.join(dir, `${SHA}.cliplook.json`), `${JSON.stringify(rec, null, 2)}\n`);
+      const v = checkClipLook(dir, SHA);
+      expect(v.state).toBe("missing");
+      expect((v as { detail: string }).detail).toMatch(/cars list/);
+    }
+  });
 });
 
 // ── (1) the sheet verb ───────────────────────────────────────────────────────────────────
@@ -451,6 +479,17 @@ describe("clip:look sheet", () => {
     const r = runClipLook(["sheet", "--clip", s.clip, "--spec", s.spec, "--item", "clip-a", "--out", s.out]);
     refused(r, "sheet-exists");
     expect(tree(s.out)).toEqual(before);
+  });
+
+  ffTest("(1) a leftover .<sha>.frames.part folder refuses sheet-exists and writes nothing", () => {
+    const s = sheetOnce("clip-a");
+    const out = newOut();
+    const part = path.join(out, `.${s.sha}.frames.part`);
+    fs.mkdirSync(part);
+    const before = tree(out);
+    const r = runClipLook(["sheet", "--clip", s.clip, "--spec", s.spec, "--item", "clip-a", "--out", out]);
+    refused(r, "sheet-exists");
+    expect(tree(out)).toEqual(before);
   });
 
   ffTest("(1) --out inside a repo refuses out-inside-repo", () => {

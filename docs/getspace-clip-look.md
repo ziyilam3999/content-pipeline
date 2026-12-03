@@ -74,7 +74,7 @@ npm run clip:look -- sheet --clip <mp4> --spec <film-spec> --item <clip id> --ou
   "clip_sha256": "<sha256 of the clip file>",
   "duration_s": 4.0,
   "fps": 24,
-  "frame_times": [0, 0.494, "...", 3.958333],
+  "frame_times": [0, 0.494792, "...", 3.958333],
   "frame_sha256": ["<sha256 of frame 0>", "..."],
   "item": "<the clips[] id>",
   "cars": [{ "id": "<cars[] id>", "colour": "<colour>", "body": "<body>" }],
@@ -124,7 +124,7 @@ The record is one file `<clip sha256>.cliplook.json` in the look folder:
   "clip_sha256": "<sha256 of the clip file>",
   "duration_s": 4.0,
   "fps": 24,
-  "frame_times": [0, 0.494, "...", 3.958333],
+  "frame_times": [0, 0.494792, "...", 3.958333],
   "frame_sha256": ["<sha256 of frame 0>", "..."],
   "item": "<the clips[] id>",
   "cars": [{ "id": "<cars[] id>", "colour": "<colour>", "body": "<body>" }],
@@ -149,8 +149,8 @@ is to replace its record.
   rule above gives for the record's own `duration_s` and `fps`; it holds one frame sha256 per
   frame time; `by` and `time` are non-blank; its answers follow the rules above against the
   record's own `cars`; and each waived entry holds a by name and a reason.
-- The codes come after the spend codes of the same sources (`not-in-spend`, `spend-not-video`,
-  `spend-hash-mismatch`) and before the ffmpeg check. `clip-look-stale` is given for the first
+- The codes come after the spend codes of the same sources (`spend-missing`, `spend-unreadable`,
+  `not-in-spend`, `spend-not-video`, `spend-hash-mismatch`) and before the ffmpeg check. `clip-look-stale` is given for the first
   source in spec order with a stale record, else `clip-not-looked` for the first source with no
   passing record. Each is exit 2 with one line that names the source and its sha256; in `apply`
   nothing is written in `--out`, in `check` no part line is printed.

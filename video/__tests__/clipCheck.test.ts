@@ -670,7 +670,7 @@ describe("clip:edit check", () => {
     return asTakeGood;
   }
 
-  ffTest("(45) ai-mixed: check with --spend and --clip-look on the good output exits 0 with fail=0 and PASS zoom among the seven parts (9 lines); the record file is only read", () => {
+  ffTest("(45) ai-mixed: check with --spend on the good output exits 0 with fail=0 and PASS zoom among the seven parts (9 lines); the record file is only read", () => {
     const g = aiOnce();
     const text = fs.readFileSync(g.spend, "utf8");
     const r = checkAi(g, g.f.specPath, g.out);
