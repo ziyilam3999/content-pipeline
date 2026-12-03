@@ -17,20 +17,29 @@
     { "id": "cap-1", "text": "Door opens (said in Malay)" },
     { "id": "cap-2", "text": "Clear space beside the car" }
   ],
+  "cars": [
+    { "id": "giver-car", "role": "giver", "colour": "white", "body": "hatchback" },
+    { "id": "seeker-car", "role": "seeker", "colour": "red", "body": "hatchback" }
+  ],
+  "car_park": { "layout": "straight-rows" },
   "stills": [
     {
       "id": "car-a",
       "scene": "car",
+      "place": "car-park",
+      "cars": ["giver-car"],
       "driver_side": "right",
       "pillar_side": "left",
       "door_room": "yes",
-      "prompt": "Photorealistic view from the passenger footwell of a parked hatchback in an indoor car park, soft grey daylight, portrait format. The driver sits on the right side of the car and the pillar is on the left side of the car; the car door has room to open. No licence plate is visible on any car; no brand logos, badges or readable text anywhere.",
+      "prompt": "Photorealistic view from the passenger footwell of a parked hatchback in an indoor car park, soft grey daylight, portrait format. The driver sits on the right side of the car and the pillar is on the left side of the car; the car door has room to open, and the giver's car is a white hatchback. The parking bays are in straight rows side by side. No licence plate is visible on any car; no brand logos, badges or readable text anywhere.",
       "price_usd": 0.04
     },
     {
       "id": "no-car-a",
       "scene": "no-car",
-      "prompt": "Photorealistic empty walkway of an indoor car park, plain grey floor, soft grey daylight, portrait format.",
+      "place": "car-park",
+      "cars": [],
+      "prompt": "Photorealistic empty walkway of an indoor car park, plain grey floor, soft grey daylight, portrait format. The parking bays are in straight rows side by side.",
       "price_usd": 0.04
     }
   ],
@@ -38,7 +47,9 @@
     {
       "id": "clip-a",
       "start_still": "car-a",
-      "prompt": "One continuous shot from the passenger footwell: the door opens slowly into the clear space beside the car. No text on screen.",
+      "place": "car-park",
+      "cars": ["giver-car"],
+      "prompt": "One continuous shot from the passenger footwell: the door opens slowly into the clear space beside the car; the giver's car is a white hatchback. The parking bays are in straight rows side by side. No text on screen.",
       "seconds": 5,
       "model": "example-model",
       "price_usd": 0.25
@@ -46,12 +57,14 @@
     {
       "id": "clip-b",
       "start_still": "car-a",
-      "prompt": "One continuous shot from the passenger footwell: the door closes again. No text on screen.",
+      "place": "car-park",
+      "cars": ["giver-car"],
+      "prompt": "One continuous shot from the passenger footwell: the door closes again; the giver's car is a white hatchback. The parking bays are in straight rows side by side. No text on screen.",
       "seconds": 5,
       "model": "example-model",
       "price_usd": 0.25
     }
   ],
-  "screens": [{ "id": "screen-a" }],
+  "screens": [{ "id": "screen-a", "car_text": [{ "car": "seeker-car", "text": "Red" }] }],
   "facts": []
 }

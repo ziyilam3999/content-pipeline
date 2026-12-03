@@ -21,7 +21,7 @@
       "seconds": 5,
       "ratio": "9:16",
       "audio": false,
-      "prompt": "One continuous shot from the passenger footwell: the door opens slowly into the clear space beside the car. No text on screen."
+      "prompt": "One continuous shot from the passenger footwell: the door opens slowly into the clear space beside the car; the giver's car is a white hatchback. The parking bays are in straight rows side by side. No text on screen."
     },
     {
       "id": "clip-b",
@@ -31,7 +31,7 @@
       "seconds": 5,
       "ratio": "9:16",
       "audio": false,
-      "prompt": "One continuous shot from the passenger footwell: the door closes again. No text on screen."
+      "prompt": "One continuous shot from the passenger footwell: the door closes again; the giver's car is a white hatchback. The parking bays are in straight rows side by side. No text on screen."
     }
   ]
 }

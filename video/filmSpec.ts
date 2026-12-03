@@ -8,8 +8,11 @@
  * still:edit and video:tryout send the prompt of their OWN plan file, so a spec check alone does
  * not reach the paid prompt: --still-plan and --tryout-plan tie the spec to those two files.
  *
- * Not in this check: the items of screens[] (id only), facts[], the watermark flag, the spend
- * file that budget.ledger names. docs/film-spec.md holds the shape and the fixed texts.
+ * Not in this check: the items of screens[] beyond id and car_text, facts[], the watermark flag,
+ * the spend file that budget.ledger names. docs/film-spec.md holds the shape and the fixed texts.
+ *
+ * A70: a car shown in two colours and a car park with two bay layouts refuse before the spend.
+ * The check reads the words of a prompt, not a picture.
  */
 
 import * as crypto from "crypto";
@@ -24,9 +27,45 @@ import { HOME_RE, NUMBER_WORDS } from "./getspaceStoryboard";
 export const SPEC_SCHEMA = "film-spec/1";
 export const PASS_LINE = "PASS film-spec";
 
-export const TOP_KEYS = ["schema", "film", "budget", "beats", "lines", "captions", "stills", "clips", "screens", "facts"];
+export const TOP_KEYS = ["schema", "film", "budget", "beats", "lines", "captions", "stills", "clips", "screens", "cars", "car_park", "facts"];
 export const BEAT_KINDS = ["card", "clip", "screen", "clip-inset"];
 export const SCENES = ["car", "no-car"];
+/** Where a still or a clip is shot. */
+export const PLACES = ["car-park", "other"];
+
+/** The role of a car of cars[]; matched exactly. */
+export const CAR_ROLES = ["giver", "seeker", "other"];
+/** role -> the clause a prompt holds for a car of that role; <a> is a or an (see carClause). */
+export const CAR_CLAUSES: Readonly<Record<string, string>> = {
+  giver: "the giver's car is <a> <colour> <body>",
+  seeker: "the seeker's car is <a> <colour> <body>",
+  other: "<a> <colour> <body>",
+};
+/** The last word of a car's colour is one of these; gray counts as grey. */
+export const COLOUR_WORDS = [
+  "white", "black", "grey", "gray", "silver", "red", "blue", "green", "yellow", "orange", "brown", "beige", "gold",
+  "purple", "pink", "navy", "maroon", "burgundy", "teal", "cream", "bronze", "charcoal", "tan", "turquoise",
+];
+/** A colour word before one of these, or before the body of a cars[] item, is a colour phrase. */
+export const CAR_WORDS = [
+  "car", "hatchback", "sedan", "saloon", "suv", "mpv", "van", "estate", "coupe", "vehicle", "truck", "pickup", "taxi",
+  "minivan", "wagon",
+];
+/** The bay layouts of a car park; the value of car_park.layout is one of these. */
+export const LAYOUTS = ["straight-rows"];
+/** layout -> the clause a prompt of place car-park holds. */
+export const LAYOUT_CLAUSES: Readonly<Record<string, string>> = {
+  "straight-rows": "the parking bays are in straight rows side by side",
+};
+const CLASH_HEADS = ["corner", "angled", "diagonal", "slanted"];
+const BAY_WORDS = ["bay", "bays", "space", "spaces", "parking", "row", "rows"];
+/** layout -> the words that name another bay layout (in the word form, whole words). */
+export const LAYOUT_CLASH_WORDS: Readonly<Record<string, Readonly<string[]>>> = {
+  "straight-rows": [
+    "u shape", "u shaped", "u shapes", "herringbone", "end bay", "end bays",
+    ...CLASH_HEADS.flatMap((head) => BAY_WORDS.map((bay) => `${head} ${bay}`)),
+  ],
+};
 
 /** The words a still prompt ends with (letter case is ignored). */
 export const STILL_TAIL_CLAUSE = "no licence plate is visible on any car; no brand logos, badges or readable text anywhere";
@@ -82,6 +121,79 @@ function usd(micro: number): string {
   return (micro / 1e6).toFixed(6);
 }
 
+// ── cars, colours and bay layouts (A70) ──────────────────────────────────────────────────
+
+const COLOUR_SET = new Set(COLOUR_WORDS);
+const PARK_WORDS = new Set(["park", "parks", "parking"]);
+const ONE_WORD_RE = /^[a-z]+$/;
+const COLOUR_RE = /^[a-z]+( [a-z]+)?$/;
+const VOWEL_RE = /^[aeiou]/;
+
+/** The clause a prompt holds for a car; a becomes an before a colour that starts with a vowel. */
+export function carClause(role: string, colour: string, body: string): string {
+  const a = VOWEL_RE.test(colour) ? "an" : "a";
+  return (CAR_CLAUSES[role] ?? CAR_CLAUSES.other).replace("<a>", a).replace("<colour>", colour).replace("<body>", body);
+}
+
+/** The word form: lower case, U+2019 read as ', split at each run of characters that are not letters. */
+export function wordsOf(text: string): string[] {
+  return text.toLowerCase().replace(/’/g, "'").split(/[^\p{L}]+/u).filter((w) => w !== "");
+}
+
+/** gray read as grey. */
+function grey(word: string): string {
+  return word === "gray" ? "grey" : word;
+}
+
+/** The last word of a car's colour, gray read as grey; "" for a colour that is not a string. */
+function lastColour(colour: unknown): string {
+  return grey(String(str(colour)?.split(" ").pop() ?? ""));
+}
+
+/** A car word as it is, with an s added, or the body of a cars[] item. */
+function isCarWord(word: string, bodies: readonly string[]): boolean {
+  const bare = word.endsWith("s") ? word.slice(0, -1) : word;
+  return CAR_WORDS.includes(word) || CAR_WORDS.includes(bare) || bodies.includes(word) || bodies.includes(bare);
+}
+
+/** The colour phrases of a text, each once: a colour word, a car word, and not park, parks or parking after it. */
+export function colourPhrases(text: string, bodies: readonly string[] = []): string[] {
+  const w = wordsOf(text);
+  const out: string[] = [];
+  for (let i = 0; i + 1 < w.length; i++) {
+    if (!COLOUR_SET.has(w[i]) || !isCarWord(w[i + 1], bodies) || PARK_WORDS.has(w[i + 2])) continue;
+    const phrase = `${w[i]} ${w[i + 1]}`;
+    if (!out.includes(phrase)) out.push(phrase);
+  }
+  return out;
+}
+
+/** The entries of the layout's clash words that a text holds, each once. */
+export function layoutClashes(text: string, layout: string): string[] {
+  const w = wordsOf(text);
+  const out: string[] = [];
+  for (const entry of LAYOUT_CLASH_WORDS[layout] ?? []) {
+    const parts = entry.split(" ");
+    if (w.some((_, i) => parts.every((part, j) => w[i + j] === part))) out.push(entry);
+  }
+  return out;
+}
+
+/** The text of a prompt as the clause tests read it: lower case, U+2019 read as '. */
+function flat(prompt: string): string {
+  return prompt.toLowerCase().replace(/’/g, "'");
+}
+
+interface Car {
+  id: string;
+  role: string;
+  colour: string;
+  body: string;
+  lastColour: string;
+  /** false when a field of the car refused: its clause is not tested. */
+  ok: boolean;
+}
+
 // ── the check ──────────────────────────────────────────────────────────────────────────
 
 export interface PlanTie {
@@ -117,6 +229,99 @@ export function checkFilmSpec(raw: unknown, tie: PlanTie = {}): string[] {
   const stills = index("stills");
   const clips = index("clips");
   const screens = index("screens");
+
+  // cars: the shape of each car; an id once; the giver and the seeker one car each
+  const cars = new Map<string, Car>();
+  if (!Array.isArray(root.cars)) f.push("car-invalid cars is not a list");
+  asArr(root.cars).forEach((item, i) => {
+    const o = asObj(item);
+    const id = str(o.id);
+    const at = id !== undefined && SLUG_RE.test(id) ? id : `cars[${i}]`;
+    if (at !== id) f.push(`car-invalid ${at} id ${show(o.id)} is not lower-case letters, digits and dash`);
+    else if (cars.has(id as string)) {
+      f.push(`car-twice ${id}`);
+      return;
+    }
+    const role = str(o.role);
+    const colour = str(o.colour);
+    const body = str(o.body);
+    let ok = true;
+    if (role === undefined || !CAR_ROLES.includes(role)) {
+      f.push(`car-invalid ${at} role ${show(o.role)} is not one of ${CAR_ROLES.join(", ")}`);
+      ok = false;
+    }
+    if (colour === undefined || !COLOUR_RE.test(colour) || !COLOUR_SET.has(colour.split(" ").pop() as string)) {
+      f.push(`car-invalid ${at} colour ${show(o.colour)} is not one or two words of lower-case letters whose last word is a colour word`);
+      ok = false;
+    }
+    if (body === undefined || !ONE_WORD_RE.test(body) || COLOUR_SET.has(body)) {
+      f.push(`car-invalid ${at} body ${show(o.body)} is not one word of lower-case letters that is not a colour word`);
+      ok = false;
+    }
+    if (role !== undefined && ok) {
+      const first = [...cars.values()].find((c) => c.role === role);
+      if (first && role !== "other") f.push(`car-twice ${at} role ${role}, which ${first.id} already holds`);
+    }
+    cars.set(at, { id: at, role: role ?? "", colour: colour ?? "", body: body ?? "", lastColour: lastColour(colour), ok });
+  });
+  const bodies = [...cars.values()].map((c) => c.body);
+
+  // car_park: read whenever the key is present; asked for by a still or clip of place car-park
+  const carPark = asObj(root.car_park);
+  const hasCarPark = has(root, "car_park");
+  const layout = str(carPark.layout);
+  for (const k of Object.keys(carPark)) {
+    if (k !== "layout") f.push(`spec-invalid car_park unknown key ${k}`);
+  }
+  if (hasCarPark && (layout === undefined || !LAYOUTS.includes(layout))) {
+    f.push(`layout-missing car_park.layout ${show(carPark.layout)} is not one of ${LAYOUTS.join("|")}`);
+  }
+  const layoutOk = hasCarPark && layout !== undefined && LAYOUTS.includes(layout);
+  const wantsCarPark = [...stills.values(), ...clips.values()].some((o) => o.place === "car-park");
+  if (wantsCarPark && !hasCarPark) f.push("layout-missing car_park: a still or clip has place car-park");
+
+  /** The car list, the place, the clauses and the clash words of one still or clip. */
+  const shotFaults = (id: string, o: Json): string[] => {
+    const out: string[] = [];
+    // the cars the picture shows: a list, each id once, each id a cars[] id
+    let shown: string[] = [];
+    if (!Array.isArray(o.cars)) out.push(`car-list-missing ${id}`);
+    else {
+      const seen = new Set<string>();
+      let twice = false;
+      for (const entry of o.cars) {
+        const cid = str(entry);
+        if (cid === undefined || !cars.has(cid)) out.push(`ref-missing ${String(entry)}`);
+        else if (seen.has(cid)) twice = true; // the same id twice: one line
+        else seen.add(cid);
+      }
+      shown = [...seen];
+      if (twice) out.push(`car-list-missing ${id}`);
+      // a car still shows a car; a no-car still shows none
+      if ((o.scene === "car" && o.cars.length === 0) || (o.scene === "no-car" && o.cars.length > 0)) out.push(`car-list-missing ${id}`);
+    }
+    if (!PLACES.includes(o.place as string)) {
+      out.push(`place-missing ${id}${o.place === undefined ? "" : ` place ${show(o.place)}`}`);
+    }
+    const prompt = str(o.prompt);
+    if (prompt === undefined || prompt === "") return out;
+    // the clause of each car the picture shows
+    const text = flat(prompt);
+    for (const cid of shown) {
+      const c = cars.get(cid) as Car;
+      if (c.ok && !text.includes(carClause(c.role, c.colour, c.body))) out.push(`car-colour-clause-missing ${id} ${cid}`);
+    }
+    // a colour phrase of a colour that no car of this picture has
+    const own = new Set(shown.map((cid) => (cars.get(cid) as Car).lastColour));
+    for (const phrase of colourPhrases(prompt, bodies)) {
+      if (!own.has(grey(phrase.split(" ")[0]))) out.push(`car-colour-clash ${id} ${show(phrase)}`);
+    }
+    if (layoutOk && layout !== undefined) {
+      if (o.place === "car-park" && !text.includes(LAYOUT_CLAUSES[layout].toLowerCase())) out.push(`layout-clause-missing ${id}`);
+      for (const word of layoutClashes(prompt, layout)) out.push(`layout-clash ${id} ${show(word)}`);
+    }
+    return out;
+  };
 
   // film
   const film = asObj(root.film);
@@ -214,6 +419,7 @@ export function checkFilmSpec(raw: unknown, tie: PlanTie = {}): string[] {
     }
     if (prompt !== undefined && !withoutTail(prompt).toLowerCase().endsWith(STILL_TAIL_CLAUSE)) f.push(`tail-clause-missing ${id}`);
     if (!nonNegative(o.price_usd)) f.push(`spec-invalid stills.${id}.price_usd ${show(o.price_usd)} is not a finite number from 0`);
+    f.push(...shotFaults(id, o));
   }
 
   // clips: the start still, the prompt words, the model, the price
@@ -226,6 +432,29 @@ export function checkFilmSpec(raw: unknown, tie: PlanTie = {}): string[] {
     if (!positive(o.seconds)) f.push(`spec-invalid clip ${id} seconds ${show(o.seconds)} is not a number above 0`);
     if (!str(o.model)) f.push(`spec-invalid clip ${id} model ${show(o.model)} is not a string`);
     if (!nonNegative(o.price_usd)) f.push(`spec-invalid clips.${id}.price_usd ${show(o.price_usd)} is not a finite number from 0`);
+    f.push(...shotFaults(id, o));
+  }
+
+  // screens: the colour of a car as the app screen shows it
+  for (const [id, o] of screens) {
+    if (o.car_text === undefined) continue;
+    if (!Array.isArray(o.car_text) || o.car_text.some((t) => str(asObj(t).car) === undefined || str(asObj(t).car) === "")) {
+      f.push(`spec-invalid screens.${id}.car_text is not a list of { car, text }`);
+      continue;
+    }
+    for (const t of o.car_text) {
+      const cid = str(asObj(t).car) as string;
+      const car = cars.get(cid);
+      if (car === undefined) {
+        f.push(`ref-missing ${cid}`);
+        continue;
+      }
+      const text = str(asObj(t).text);
+      const words = text === undefined ? [] : text.trim().split(/\s+/).filter((w) => w !== "");
+      if (words.length < 1 || words.length > 2 || grey(words[words.length - 1].toLowerCase()) !== car.lastColour) {
+        f.push(`screen-colour ${id} ${cid}`);
+      }
+    }
   }
 
   // budget: the ledger name, the cap, the reserve, the prices; whole micro-USD
