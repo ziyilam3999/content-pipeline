@@ -155,8 +155,11 @@ export function checkFilmSpec(raw: unknown, tie: PlanTie = {}): string[] {
       const pool = takesScreen ? screens : clips;
       if (!pool.has(source)) f.push(`ref-missing ${source}`);
     }
+    // a clip-inset beat is one with a screen inset: absent, not a string or unknown all refuse
     const inset = str(o.inset_screen);
     if (o.inset_screen !== undefined && kind !== "clip-inset") f.push(`ui-over-footage ${show(o.n)}`);
+    else if (o.inset_screen !== undefined && inset === undefined) f.push(`ref-missing ${at} inset_screen ${show(o.inset_screen)}`);
+    else if (kind === "clip-inset" && inset === undefined) f.push(`ref-missing ${at} inset_screen is missing`);
     else if (inset !== undefined && !screens.has(inset)) f.push(`ref-missing ${inset}`);
     for (const [field, pool] of [["line", lines], ["caption", captions]] as const) {
       const id = str(o[field]);
@@ -338,9 +341,11 @@ export function runFilmSpec(argv: string[]): CliResult {
     const still = loadTie(a.stillPlan, "still", tie);
     const tryout = loadTie(a.tryoutPlan, "tryout", tie);
     const raw = readSpec(a.spec);
-    const faults = checkFilmSpec(raw);
+    // a spec with a fault of its own prints no plan-tie line: the tie did not run
+    const own = checkFilmSpec(raw);
+    if (own.length > 0) return { code: 2, out: "", err: own.map((l) => `${l}\n`).join("") };
     // the tie runs on a spec that passes its own checks, so its lines name plan faults only
-    if (faults.length === 0) faults.push(...checkFilmSpec(raw, tie));
+    const faults = checkFilmSpec(raw, tie);
     const out = `plan-tie still=${still} tryout=${tryout}\n`;
     if (faults.length > 0) return { code: 2, out, err: faults.map((l) => `${l}\n`).join("") };
     return { code: 0, out: `${out}${PASS_LINE}\n`, err: "" };

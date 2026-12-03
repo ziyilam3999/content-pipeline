@@ -376,6 +376,28 @@ describe("film:spec check", () => {
       expect(s.beats[3]).toMatchObject({ kind: "clip-inset", source: "clip-b", inset_screen: "screen-a" });
       expect(faults(s)).toEqual([]);
     });
+    it.each([
+      ["a number", 5, "ref-missing beat 4 inset_screen 5"],
+      ["null", null, "ref-missing beat 4 inset_screen null"],
+      ["no value", undefined, "ref-missing beat 4 inset_screen is missing"],
+    ])("refuses a clip-inset beat with inset_screen %s, naming the beat and the field", (_label, value, want) => {
+      const s = good();
+      if (value === undefined) delete s.beats[3].inset_screen;
+      else s.beats[3].inset_screen = value;
+      expect(faults(s)).toEqual([want]);
+      const r = run(["--spec", writeSpec(s)]);
+      expect(r.code).toBe(2);
+      expect(errLines(r)).toEqual([want]);
+      expect(r.out).not.toContain(PASS_LINE);
+    });
+    it("keeps ui-over-footage for a clip beat and a card beat with a non-string inset_screen", () => {
+      const s = good();
+      s.beats[1].inset_screen = null;
+      expect(faults(s)).toEqual(["ui-over-footage 2"]);
+      const t = good();
+      t.beats[0].inset_screen = 5;
+      expect(faults(t)).toEqual(["ui-over-footage 1"]);
+    });
   });
 
   describe("budget", () => {
@@ -580,7 +602,21 @@ describe("film:spec check", () => {
       const r = run(["--spec", writeSpec(s), "--still-plan", STILL_PLAN, "--tryout-plan", TRYOUT_PLAN]);
       expect(r.code).toBe(2);
       expect(errLines(r)).toEqual(["caption-note cap-1"]);
+      expect(r.out).toBe("");
+    });
+    it("a spec with a plan fault only still prints the plan-tie line on exit 2: the tie ran", () => {
+      const s = good();
+      s.clips[0].model = "other-model"; // clean on its own; the plan holds another model
+      expect(checkFilmSpec(s)).toEqual([]);
+      const r = run(["--spec", writeSpec(s), "--still-plan", STILL_PLAN, "--tryout-plan", TRYOUT_PLAN]);
+      expect(r.code).toBe(2);
       expect(r.out).toBe("plan-tie still=checked tryout=checked\n");
+      expect(errLines(r)).toEqual(["plan-drift clip-a model"]);
+    });
+    it("docs/film-spec.md says that a spec with a fault of its own prints no plan-tie line", () => {
+      const doc = readText(DOC);
+      expect(doc).toContain("A spec with a fault of its own prints no `plan-tie` line");
+      expect(doc).not.toContain("on a fault of the spec, the line before holds the tie");
     });
   });
 

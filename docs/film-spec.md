@@ -21,8 +21,9 @@ starting with its code word and naming the id or the field; a spec with three fa
 lines. A spec that is not readable JSON, or whose `schema` is not `film-spec/1`, prints that one
 line alone. There is no `PASS film-spec` line on exit 2. Exit 1 is an error of the tool itself.
 
-On exit 0 and on a fault of the spec, the line before holds the tie:
-`plan-tie still=<checked|not-checked> tryout=<checked|not-checked>`.
+On exit 0, and on exit 2 for a fault of the tie (`plan-drift`, `plan-missing`, `price-low`),
+stdout holds this one line: `plan-tie still=<checked|not-checked> tryout=<checked|not-checked>`.
+A spec with a fault of its own prints no `plan-tie` line: the tie did not run.
 
 The check reads the spec and the plan files it is given. It writes no file, makes no call, reads
 no key and does not open the spend file that `budget.ledger` names.
