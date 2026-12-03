@@ -12,6 +12,8 @@
  *   --still <file> — the still image of an image_to_video clip
  *   --last-still <file> — the last frame of an image_to_video clip whose model the plan lists
  *     with last_frame true (needs --clip and --still; given once)
+ *   --look <dir> — the folder of the look records (npm run still:look); a --live run from a
+ *     still refuses until each still sent has a passing record there (A69)
  *   --timeout-seconds <n> — the limit of each call and of the poll (default 900)
  *   --live — send the one call (needs --clip)
  * Dry run is the default: it reads no key, sends nothing and writes nothing.

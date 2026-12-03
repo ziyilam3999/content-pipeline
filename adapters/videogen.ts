@@ -27,6 +27,10 @@
  * One cap: --ceiling-usd is a ceiling on the total of the spend record for this run, at
  * most PAID_SPEND_CAP_USD below. The record is written and read by video:gen, video:tryout
  * and still:edit; every line of it counts in the total, whatever tool wrote it.
+ *
+ * The look (A69): a --live run that sends an image (--first-frame, --ref) asks for a
+ * passing look record of each image in --look <dir> (npm run still:look) and refuses before
+ * the key read while one is missing.
  */
 
 import { randomUUID } from "crypto";
@@ -35,6 +39,7 @@ import * as fs from "fs";
 import * as path from "path";
 
 import { readGeminiKey } from "./genart";
+import { checkLook, LOOK_LINES, LookLine, lookRefusal, LookVerdict } from "./stillLook";
 
 // ── prices (whole micro-USD per second; list prices read 2026-11-21) ───────────────────
 
@@ -314,13 +319,14 @@ export function readLedgerTotal(ledger: string): number {
 
 const VALUE_FLAGS = new Set([
   "--prompt", "--first-frame", "--ref", "--model", "--seconds", "--resolution",
-  "--aspect", "--out", "--ledger", "--ceiling-usd", "--timeout-seconds",
+  "--aspect", "--out", "--ledger", "--ceiling-usd", "--look", "--timeout-seconds",
 ]);
 
 export interface ParsedArgs {
   promptFile: string;
   firstFrame?: string;
   refs: string[];
+  look?: string; // the folder of the look records (A69)
   model: string;
   seconds: number;
   resolution: string;
@@ -372,6 +378,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
     promptFile: vals["--prompt"],
     firstFrame: vals["--first-frame"],
     refs,
+    look: vals["--look"],
     model: vals["--model"],
     seconds,
     resolution: vals["--resolution"],
@@ -400,6 +407,8 @@ export interface Plan {
   promptText: string;
   promptSha: string;
   images: ImageIn[];
+  /** One look verdict per image, in body order (A69). */
+  looks: { what: string; sha: string; v: LookVerdict }[];
   rateMicro: number;
   estimateMicro: number;
   ceilingUsd: number;
@@ -452,7 +461,7 @@ function readImage(file: string, role: string): ImageIn {
 }
 
 /** Build the full plan: reads the inputs and runs the refusal checks except key-missing. */
-export function buildPlan(a: ParsedArgs): Plan {
+export function buildPlan(a: ParsedArgs, lookLines: readonly LookLine[] = LOOK_LINES): Plan {
   const outReal = checkFolder(a.out, "out folder");
   const ledgerFolder = checkFolder(path.dirname(a.ledger), "ledger folder");
   const ledgerReal = path.join(ledgerFolder, path.basename(a.ledger));
@@ -497,6 +506,12 @@ export function buildPlan(a: ParsedArgs): Plan {
     promptText,
     promptSha: sha256(Buffer.from(promptText, "utf8")),
     images,
+    // read here so the dry run can print it; a live run refuses on it in liveRun, before the key read
+    looks: images.map((img) => ({
+      what: `${img.role} image ${img.name}`,
+      sha: img.sha,
+      v: checkLook(a.look, img.sha, lookLines),
+    })),
     rateMicro,
     estimateMicro,
     ceilingUsd: a.ceilingUsd,
@@ -519,6 +534,8 @@ export interface VideoGenDeps {
   caller?: VideoCaller;
   keyReader?: () => string;
   pollIntervalMs?: number;
+  /** Test seam: judge the look records under other lines than the code's six. */
+  lookLines?: readonly LookLine[];
 }
 
 /** Reads the key the way adapters/genart.ts does: env first, else one Keychain lookup. */
@@ -589,6 +606,13 @@ async function pollAndDownload(
 }
 
 async function liveRun(a: ParsedArgs, plan: Plan, deps?: VideoGenDeps): Promise<CliResult> {
+  // the look gate (A69): an unlooked image refuses here, before the key read, the lock and
+  // the attempt line
+  for (const l of plan.looks) {
+    const refusal = lookRefusal(l.what, l.sha, l.v);
+    if (refusal) throw refusal;
+  }
+
   let key = "";
   try {
     key = (deps?.keyReader ?? defaultKeyReader)();
@@ -712,6 +736,7 @@ function dryRunOutput(plan: Plan): string {
     "video-gen: prompt-text:",
     plan.promptText,
     ...plan.images.map((i) => `video-gen: image role=${i.role} file=${i.name} bytes=${i.bytes.length} sha256=${i.sha}`),
+    ...plan.images.map((i, n) => `video-gen: look role=${i.role} still-sha256=${i.sha} ${plan.looks[n].v.state}`),
     `video-gen: estimate usd=${formatUsdMicro(plan.estimateMicro)} model=${plan.model} seconds=${plan.seconds} resolution=${plan.resolution} rate=${formatUsdMicro(plan.rateMicro)} price-read=${PRICE_READ}`,
     `video-gen: spend group=all spent usd=${formatUsdMicro(plan.spentMicro)} ceiling=${plan.ceilingUsd} room usd=${formatUsdMicroDown(roomMicro)} room-after usd=${formatUsdMicroDown(roomMicro - plan.estimateMicro)}`,
   ];
@@ -722,7 +747,7 @@ function dryRunOutput(plan: Plan): string {
 export async function runVideoGen(argv: string[], deps?: VideoGenDeps): Promise<CliResult> {
   try {
     const a = parseArgs(argv);
-    const plan = buildPlan(a);
+    const plan = buildPlan(a, deps?.lookLines);
     if (!a.live) return { code: 0, out: dryRunOutput(plan), err: "" };
     return await liveRun(a, plan, deps);
   } catch (e) {

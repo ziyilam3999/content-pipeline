@@ -44,6 +44,7 @@ import {
   Refusal,
   usdToMicro,
 } from "./videogen";
+import { checkLook, LOOK_LINES, LookLine, lookRefusal, LookVerdict } from "./stillLook";
 
 export type { NetCall } from "./videogen";
 
@@ -340,7 +341,7 @@ export function readStill(file: string, label = "still image"): StillImage {
 
 // ── args ───────────────────────────────────────────────────────────────────────────────
 
-const VALUE_FLAGS = new Set(["--plan", "--ledger", "--out", "--ceiling-usd", "--clip", "--still", "--last-still", "--timeout-seconds"]);
+const VALUE_FLAGS = new Set(["--plan", "--ledger", "--out", "--ceiling-usd", "--clip", "--still", "--last-still", "--look", "--timeout-seconds"]);
 const CEILING_RE = /^(?:\d+(?:\.\d+)?|\.\d+)$/; // a plain number: no sign, exponent or separators
 
 export interface RunwayArgs {
@@ -351,6 +352,7 @@ export interface RunwayArgs {
   clip?: string;
   still?: string;
   lastStill?: string;
+  look?: string; // the folder of the look records (A69)
   timeoutSeconds: number;
   live: boolean;
 }
@@ -396,6 +398,7 @@ export function parseRunwayArgs(argv: string[]): RunwayArgs {
     clip: vals["--clip"],
     still: vals["--still"],
     lastStill: vals["--last-still"],
+    look: vals["--look"],
     timeoutSeconds,
     live,
   };
@@ -429,11 +432,23 @@ export function countAttempts(ledger: string, planId: string, clipId: string): n
 
 // ── build the run (folder checks, ledger read, cap check, retry count) ──────────────────
 
+/** The look verdict of one still of the run (A69). */
+export interface RunwayLook {
+  /** The key of the dry-run line: still-sha256 or last-still-sha256. */
+  key: string;
+  /** What the still is called in a refusal. */
+  what: string;
+  sha: string;
+  v: LookVerdict;
+}
+
 export interface RunwayBuilt {
   plan: RunwayPlan;
   clip?: RunwayClip;
   still?: StillImage;
   lastStill?: StillImage;
+  /** One entry per still sent, in body order; empty with no --still. */
+  looks: RunwayLook[];
   ceilingUsd: number;
   spentMicro: number;
   outReal: string;
@@ -441,7 +456,7 @@ export interface RunwayBuilt {
   lockPath: string;
 }
 
-export function buildRun(a: RunwayArgs): RunwayBuilt {
+export function buildRun(a: RunwayArgs, lookLines: readonly LookLine[] = LOOK_LINES): RunwayBuilt {
   const plan = loadPlan(a.planFile);
   const clip = a.clip ? plan.clips.find((c) => c.id === a.clip) : undefined;
   if (a.clip && !clip) throw new Refusal("plan-invalid", `the plan holds no clip ${a.clip}`);
@@ -456,6 +471,12 @@ export function buildRun(a: RunwayArgs): RunwayBuilt {
   const lastStill = a.lastStill !== undefined ? readStill(a.lastStill, "last still image") : undefined;
   if (a.live && clip && clip.endpoint === "image_to_video" && !still) {
     throw new Refusal("usage", `clip ${clip.id} is image_to_video and needs --still`);
+  }
+  // read here so the dry run can print it; a live run refuses on it in liveRun, before the key read
+  const looks: RunwayLook[] = [];
+  if (still) looks.push({ key: "still-sha256", what: "still", sha: still.sha, v: checkLook(a.look, still.sha, lookLines) });
+  if (lastStill) {
+    looks.push({ key: "last-still-sha256", what: "last still", sha: lastStill.sha, v: checkLook(a.look, lastStill.sha, lookLines) });
   }
   const outReal = checkFolder(a.out, "out folder");
   const ledgerFolder = checkFolder(path.dirname(a.ledger), "ledger folder");
@@ -473,7 +494,7 @@ export function buildRun(a: RunwayArgs): RunwayBuilt {
   if (a.live && clip && countAttempts(ledgerReal, plan.planId, clip.id) >= 2) {
     throw new Refusal("retry-limit", `clip ${clip.id} already has 2 try-out attempt lines in plan ${plan.planId}`);
   }
-  return { plan, clip, still, lastStill, ceilingUsd: a.ceilingUsd, spentMicro, outReal, ledgerReal, lockPath };
+  return { plan, clip, still, lastStill, looks, ceilingUsd: a.ceilingUsd, spentMicro, outReal, ledgerReal, lockPath };
 }
 
 // ── network caller (one injected object behind each network step) ──────────────────────
@@ -562,6 +583,8 @@ export interface RunwayDeps {
   caller?: RunwayCaller;
   keyReader?: () => string;
   pollIntervalMs?: number;
+  /** Test seam: judge the look records under other lines than the code's six. */
+  lookLines?: readonly LookLine[];
 }
 
 function msg(e: unknown): string {
@@ -591,6 +614,15 @@ interface Outcome {
 async function liveRun(a: RunwayArgs, b: RunwayBuilt, deps?: RunwayDeps): Promise<CliResult> {
   const clip = b.clip as RunwayClip;
 
+  // the look gate (A69): an unlooked still refuses here, before the key read, the lock and
+  // the attempt line
+  // the look gate (A69): an unlooked still refuses here, before the key read, the lock and
+  // the attempt line
+  for (const l of b.looks) {
+    const refusal = lookRefusal(l.what, l.sha, l.v);
+    if (refusal) throw refusal;
+  }
+
   // the key is read BEFORE the attempt line, so a key-missing run writes nothing and calls nothing
   let key = "";
   try {
@@ -617,6 +649,8 @@ async function liveRun(a: RunwayArgs, b: RunwayBuilt, deps?: RunwayDeps): Promis
       audio: clip.audio,
       prompt_sha256: clip.promptSha,
       image_sha256: b.still ? b.still.sha : null,
+      // the checklist version of the look record that let this still through (A69)
+      ...(b.still && b.looks[0].v.state === "ok" ? { look_version: b.looks[0].v.version } : {}),
       ...(b.lastStill ? { last_image_sha256: b.lastStill.sha } : {}),
     },
     cost_usd: clip.estimateMicro / 1e6,
@@ -799,6 +833,7 @@ function dryRunOutput(b: RunwayBuilt): string {
   const lines = [
     "runway: dry-run (no request sent, no key read, nothing written)",
     ...clips.map((c) => clipLine(c, b.still, b.lastStill)),
+    ...b.looks.map((l) => `runway: look ${l.key}=${l.sha} ${l.v.state}`),
     `runway: total clips=${clips.length} usd=${formatUsdMicro(plannedMicro)}`,
     `runway: spend group=all spent usd=${formatUsdMicro(b.spentMicro)} ceiling=${b.ceilingUsd}` +
       ` room usd=${formatUsdMicroDown(roomMicro)} room-after usd=${formatUsdMicroDown(roomMicro - plannedMicro)}`,
@@ -810,7 +845,7 @@ function dryRunOutput(b: RunwayBuilt): string {
 export async function runRunwayTryout(argv: string[], deps?: RunwayDeps): Promise<CliResult> {
   try {
     const a = parseRunwayArgs(argv);
-    const b = buildRun(a);
+    const b = buildRun(a, deps?.lookLines);
     if (!a.live) return { code: 0, out: dryRunOutput(b), err: "" };
     return await liveRun(a, b, deps);
   } catch (e) {

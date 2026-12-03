@@ -1,7 +1,10 @@
 /**
  * Row A48 — thin CLI; the logic lives in adapters/videogen.ts
  * (run with: npm run video:gen -- --prompt <file> --model <id> --seconds <n>
- *   --resolution <r> --aspect 9:16 --out <dir> --ledger <file> --ceiling-usd <n> [--live]).
+ *   --resolution <r> --aspect 9:16 --out <dir> --ledger <file> --ceiling-usd <n> [--live]
+ *   [--first-frame <file>] [--ref <file>]...).
+ * A --live run that sends an image needs --look <dir>, the folder of the look records
+ * (npm run still:look), with a passing record of each image (A69).
  */
 import { runVideoGen } from "../adapters/videogen";
 
