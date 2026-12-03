@@ -114,7 +114,8 @@ Right after the spend codes comes the clip look of the same sources, in `apply` 
 check (`ffmpeg-missing`) and in `check` before `output-missing`:
 
 - `clip-look-stale: source <id> sha256=<sha>: ...` — the clip look record of the source holds
-  another checklist version. It is given for the first source in spec order with a stale record.
+  another checklist version, or is one of ticket 8a (`clip-look/1`, the lines before C3, C6 and
+  C7). It is given for the first source in spec order with a stale record.
 - `clip-not-looked: source <id> sha256=<sha>: ...` — no passing clip look record for the sha256
   of the source: no `--clip-look`, a folder with no record file, a record of another schema or
   clip, or one that fails on content. It is given when no source is stale, for the first source
@@ -138,8 +139,9 @@ one reads the made clip, where a door can swing into the next car.
 - Each `ai-clip` source of the spec is asked for a passing record of its sha256, in spec order,
   also one that `--only` leaves unused. Two sources with one sha256 are held to the one record.
 - The record is read on content, not on its file name: schema, clip sha256, checklist version,
-  the frame times of the record's own `duration_s` and `fps`, one frame sha256 per time, the
-  answers against the record's own `cars`, and a by name and a reason on each waived entry.
+  the frame times of the record's own `duration_s` and `fps`, one frame sha256 per time, a film
+  and an item, the place, the people and the references that hold together, the answers against
+  the record's own `cars`, place and people, and a by name and a reason on each waived entry.
 - The verdict is the one function `checkClipLook` of `video/clipLook.ts`: `apply` calls it, and
   `film:cut` (ticket a69-film-cut) calls the same verdict for each clip beat.
 - A spec with no `ai-clip` source is not asked: `--clip-look` is not read.
@@ -291,7 +293,7 @@ around the centre.
   cut as a take, with the take's crop. The record needs a `source_path` that names a file with the
   bytes of the take; one with no `source_path` is refused (`checklist-not-ready` with
   `intake-missing`).
-- `apply` and `check` hold no film spec, so they take the `duration_s`, `fps` and `cars` of a
-  clip look record as they are written: a hand-written record can lie, as a still look record
-  can. The look is tied to the exact bytes named in the spec: a re-encoded clip has another
-  sha256 and needs a new sheet and a new ack.
+- `apply` and `check` hold no film spec, so they take the `duration_s`, `fps`, `cars`, place
+  and people of a clip look record as they are written: a hand-written record can lie about
+  place and people, as a still look record can. The look is tied to the exact bytes named in
+  the spec: a re-encoded clip has another sha256 and needs a new sheet and a new ack.

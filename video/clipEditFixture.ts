@@ -336,11 +336,12 @@ export interface AiFixture extends SpecFixture {
 }
 
 /** A passing clip look record of a made-up clip: 4 s at 24 fps, the AI clip of the ai-mixed
- *  fixture, no car; `over` replaces its fields. No video is read. */
+ *  fixture, no car, place other and no person (so it needs no reference); `over` replaces
+ *  its fields. No video is read. */
 export function passingClipLook(sha256: string, over: Record<string, unknown> = {}): Record<string, unknown> {
   const times = frameTimes(4, 24);
   return {
-    schema: "clip-look/1",
+    schema: "clip-look/2",
     clip_sha256: sha256,
     checklist_version: checklistVersion(),
     duration_s: 4,
@@ -349,7 +350,12 @@ export function passingClipLook(sha256: string, over: Record<string, unknown> = 
     frame_sha256: times.map((_, i) => crypto.createHash("sha256").update(`made-up frame ${i} of ${sha256}`).digest("hex")),
     item: "made-up-clip",
     cars: [],
-    answers: { C1: "yes", C2: "yes", C4: "yes", C5: "yes" },
+    film: "test-film",
+    place: "other",
+    place_ref_sha256: null,
+    people: [],
+    cast_ref_sha256: {},
+    answers: { C1: "yes", C2: "yes", C3: "yes", C4: "yes", C5: "yes", C6: "yes", C7: "yes" },
     waived: [],
     by: "made-up looker",
     time: "2026-01-01T00:00:00.000Z",

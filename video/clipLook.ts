@@ -12,6 +12,10 @@
  * so the gate takes the duration, the fps and the cars of a record as they are written. The
  * checklist version is computed from the line texts, so a change of a line makes old records
  * stale. docs/getspace-clip-look.md holds the same lines and the two commands.
+ *
+ * A70 (ticket 8b): a clip of a place, or that shows a made-up person, is looked beside the
+ * film's reference still of that place or person (C3, C6, C7, the words of S7, S8 and S9).
+ * `sheet` takes --still-look, --place-ref and --cast-ref, with the tie of the still look.
  */
 
 import { spawnSync } from "child_process";
@@ -19,32 +23,53 @@ import * as crypto from "crypto";
 import * as fs from "fs";
 import * as path from "path";
 
-import { checkLookOutFolder } from "../adapters/stillLook";
+import {
+  BAYS_LINE_TEXT,
+  PEOPLE_LINE_TEXT,
+  PLACE_LINE_TEXT,
+  checkLookOutFolder,
+  castRowLine,
+  notSymlinkFlag,
+  refNaFault,
+  referenceRecords,
+  stagingName,
+  tieShotReferences,
+  writeRefSheet,
+  type LookRefs,
+  type RefRole,
+} from "../adapters/stillLook";
 import { Refusal } from "../adapters/videogen";
 import { resolveProbeTool, type ProbeTool } from "./clipIntake";
 import { hasSystemFfmpeg, resolveSystemFfmpeg, sha256File } from "./contactSheet";
-import { checkFilmSpec } from "./filmSpec";
+import { PLACES, SLUG_RE, checkFilmSpec, shotFacts, type ShotFacts } from "./filmSpec";
 
 // ── the checklist ───────────────────────────────────────────────────────────────────────
 
-export const CLIP_SHEET_SCHEMA = "clip-sheet/1";
-export const CLIP_LOOK_SCHEMA = "clip-look/1";
+export const CLIP_SHEET_SCHEMA = "clip-sheet/2";
+export const CLIP_LOOK_SCHEMA = "clip-look/2";
+/** The record of the four lines (ticket 8a): one of it reads as stale. */
+export const CLIP_LOOK_SCHEMA_OLD = "clip-look/1";
 
 export type ClipAnswer = "yes" | "na" | "waived";
+
+/** Where na is taken on a line: car-only (an item with no car), none, or by the reference of the record. */
+export type ClipNa = "car-only" | "none" | "place" | "bays" | "people";
 
 export interface ClipLine {
   id: string;
   text: string;
-  /** The line is about the car: with an item that shows no car it takes na. */
-  carOnly: boolean;
+  na: ClipNa;
 }
 
-/** The clip lines. docs/getspace-clip-look.md holds the same texts and marks. Line id C3 is kept free for ticket a71-shot-refs. */
+/** The clip lines, in id order. docs/getspace-clip-look.md holds the same texts and marks. */
 export const CLIP_LINES: readonly ClipLine[] = Object.freeze([
-  { id: "C1", text: "No car door or other moving part touches another car, a pillar or a wall in any frame.", carOnly: true },
-  { id: "C2", text: "Each car keeps the colour and body the film spec gives it in every frame.", carOnly: true },
-  { id: "C4", text: "No logo, badge, readable text or readable licence plate shows, and no real person is shown, in any frame.", carOnly: false },
-  { id: "C5", text: "Every car body stays whole in every frame: nothing shows through it and no part is missing.", carOnly: true },
+  { id: "C1", text: "No car door or other moving part touches another car, a pillar or a wall in any frame.", na: "car-only" },
+  { id: "C2", text: "Each car keeps the colour and body the film spec gives it in every frame.", na: "car-only" },
+  { id: "C3", text: PLACE_LINE_TEXT, na: "place" },
+  { id: "C4", text: "No logo, badge, readable text or readable licence plate shows, and no real person is shown, in any frame.", na: "none" },
+  { id: "C5", text: "Every car body stays whole in every frame: nothing shows through it and no part is missing.", na: "car-only" },
+  { id: "C6", text: PEOPLE_LINE_TEXT, na: "people" },
+  { id: "C7", text: BAYS_LINE_TEXT, na: "bays" },
 ]);
 
 /** First 12 hex of the sha256 of the line texts joined by LF (no id, no trailing LF). */
@@ -65,6 +90,8 @@ type Json = Record<string, unknown>;
 const asObj = (v: unknown): Json => (typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Json) : {});
 const asArr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+const isSha = (v: unknown): v is string => typeof v === "string" && SHA_RE.test(v);
+const isSlug = (v: unknown): v is string => typeof v === "string" && SLUG_RE.test(v);
 const round6 = (n: number): number => Math.round(n * 1e6) / 1e6;
 
 // ── the frame times ────────────────────────────────────────────────────────────────────
@@ -78,6 +105,7 @@ export const SHEET_TILE_WIDTH = 320;
 /** A frame time is read a hair early, so that a frame on the time itself is not missed. */
 const FRAME_TIME_EPS_S = 0.0001;
 const SHA_RE = /^[0-9a-f]{64}$/;
+const NO_REFS: LookRefs = Object.freeze({ place: "other", place_ref_sha256: null, cast_ref_sha256: {} });
 
 /** Why a probed duration and frame rate give no frame times; null when they do. */
 export function probeRuleFault(durationS: number, fps: number): string | null {
@@ -107,11 +135,18 @@ export function sheetGrid(n: number): { cols: number; rows: number } {
 // ── the answer rules (the ack and the gate share them) ─────────────────────────────────
 
 /**
- * Why a set of answers and a list of waivers do not pass for an item that shows these cars:
- * the text of the first fault, naming the line. Null when they pass. na passes on a car-only
- * line with an item that shows no car.
+ * Why a set of answers and a list of waivers do not pass for an item that shows these cars
+ * and has these references: the text of the first fault, naming the line. Null when they
+ * pass. na passes on a car-only line with an item that shows no car; on a line of the place,
+ * bays or people mark by the references of the record.
  */
-export function clipLookFault(answers: unknown, waived: unknown, cars: unknown, lines: readonly ClipLine[] = CLIP_LINES): string | null {
+export function clipLookFault(
+  answers: unknown,
+  waived: unknown,
+  cars: unknown,
+  lines: readonly ClipLine[] = CLIP_LINES,
+  refs: LookRefs = NO_REFS,
+): string | null {
   if (typeof answers !== "object" || answers === null || Array.isArray(answers)) {
     return "the answers are not an object of line id to answer";
   }
@@ -142,8 +177,17 @@ export function clipLookFault(answers: unknown, waived: unknown, cars: unknown, 
     if (value !== "yes" && value !== "na" && value !== "waived") {
       return `line ${l.id}: the answer "${value}" is not yes, na or waived`;
     }
-    if (value === "na" && !l.carOnly) return `line ${l.id}: na is taken on a line that is not car-only`;
-    if (value === "na" && !noCar) return `line ${l.id}: na is taken on an item that shows a car`;
+    if (value === "na") {
+      const fault =
+        l.na === "car-only"
+          ? noCar
+            ? null
+            : `line ${l.id}: na is taken on an item that shows a car`
+          : l.na === "none"
+            ? `line ${l.id}: na is taken on a line that is not car-only`
+            : refNaFault(l.id, l.na, refs);
+      if (fault !== null) return fault;
+    }
     const w = waivers.get(l.id);
     if (value === "waived" && w === undefined) return `line ${l.id}: waived with no waive and reason for it`;
     if (w === undefined) continue;
@@ -175,6 +219,12 @@ export interface ClipSheetFields {
   frame_sha256: string[];
   item: string;
   cars: ClipCar[];
+  /** A70: the film, the place, its reference, the people and their references. */
+  film: string;
+  place: string;
+  place_ref_sha256: string | null;
+  people: string[];
+  cast_ref_sha256: Record<string, string>;
 }
 
 export interface ClipLookRecord extends ClipSheetFields {
@@ -190,9 +240,33 @@ export const sheetFileName = (sha: string): string => `${sha}.clipsheet.json`;
 export const lookFileName = (sha: string): string => `${sha}.cliplook.json`;
 
 /**
+ * Why the reference fields of a record do not hold together, read on content with no spec
+ * beside: the text of the first fault. Null when they do. A clip is no reference still, so
+ * its people and its character references match key for key.
+ */
+function refFieldsFault(o: Json): string | null {
+  if (!isSlug(o.film)) return "the record names no film";
+  if (!isSlug(o.item)) return "the record names no item";
+  if (!PLACES.includes(o.place as string)) return `the place of the record is not one of ${PLACES.join(", ")}`;
+  if (o.place_ref_sha256 !== null && !isSha(o.place_ref_sha256)) return "the place reference of the record is not a sha256";
+  if (o.place !== "other" && o.place_ref_sha256 === null) return "a record of a car-park shot holds no place reference";
+  if (!Array.isArray(o.people) || o.people.some((p) => typeof p !== "string") || new Set(o.people).size !== o.people.length) {
+    return "the people of the record are not a list of distinct ids";
+  }
+  const refs = o.cast_ref_sha256;
+  if (typeof refs !== "object" || refs === null || Array.isArray(refs)) return "the character references of the record are not an object";
+  const keys = Object.keys(refs);
+  if (!keys.every((k) => isSha((refs as Json)[k]))) return "a character reference of the record is not a sha256";
+  if (keys.length !== o.people.length || !o.people.every((p) => Object.prototype.hasOwnProperty.call(refs, p as string))) {
+    return "the character references of the record do not match its people";
+  }
+  return null;
+}
+
+/**
  * Why a record of the clip `sha` does not pass, read on content: the text of the first fault.
- * Null when it passes. The checklist version is read by checkClipLook (a record of another
- * version is stale, not at fault).
+ * Null when it passes. The schema and the checklist version are read by checkClipLook (a
+ * record of the old lines is stale, not at fault).
  */
 export function clipLookRecordFault(raw: unknown, sha: string, lines: readonly ClipLine[] = CLIP_LINES): string | null {
   const o = asObj(raw);
@@ -200,6 +274,8 @@ export function clipLookRecordFault(raw: unknown, sha: string, lines: readonly C
   if (o.clip_sha256 !== sha) return "the record is of another clip";
   if (typeof o.by !== "string" || o.by.trim() === "") return "the record names no person (by)";
   if (typeof o.time !== "string" || o.time.trim() === "") return "the record holds no time";
+  const fields = refFieldsFault(o);
+  if (fields !== null) return fields;
   const { duration_s: d, fps: f } = o;
   if (!isNum(d) || !isNum(f)) return "the duration or the frame rate of the record is not a number";
   const rule = probeRuleFault(d, f);
@@ -217,7 +293,7 @@ export function clipLookRecordFault(raw: unknown, sha: string, lines: readonly C
   if (shas.length !== times.length || shas.some((s) => typeof s !== "string" || !SHA_RE.test(s))) {
     return "the record does not hold one sha256 per frame time";
   }
-  return clipLookFault(o.answers, o.waived, o.cars, lines);
+  return clipLookFault(o.answers, o.waived, o.cars, lines, o as unknown as LookRefs);
 }
 
 // ── the gate (one verdict for clip:edit apply, clip:edit check and film:cut) ────────────
@@ -230,7 +306,8 @@ export type ClipLookVerdict =
 /**
  * Read the clip look record of one clip sha256 in the look folder and judge it by content.
  * missing: no look folder, no record file, a record of another schema or clip, or one that
- * does not pass. stale: a record of another checklist version.
+ * does not pass. stale: a record of the four lines (clip-look/1) or of another checklist
+ * version.
  */
 export function checkClipLook(lookDir: string | undefined, sha: string, lines: readonly ClipLine[] = CLIP_LINES): ClipLookVerdict {
   if (lookDir === undefined) return { state: "missing", detail: "no look folder was named" };
@@ -241,8 +318,9 @@ export function checkClipLook(lookDir: string | undefined, sha: string, lines: r
     return { state: "missing", detail: `no record ${lookFileName(sha)} in the look folder` };
   }
   const o = asObj(raw);
-  if (o.schema !== CLIP_LOOK_SCHEMA) return { state: "missing", detail: "the record there is of another schema" };
   if (o.clip_sha256 !== sha) return { state: "missing", detail: "the record there is of another clip" };
+  if (o.schema === CLIP_LOOK_SCHEMA_OLD) return { state: "stale", recordVersion: typeof o.checklist_version === "string" && o.checklist_version.trim() !== "" ? o.checklist_version : CLIP_LOOK_SCHEMA_OLD };
+  if (o.schema !== CLIP_LOOK_SCHEMA) return { state: "missing", detail: "the record there is of another schema" };
   if (typeof o.checklist_version !== "string" || o.checklist_version.trim() === "") {
     return { state: "missing", detail: "the record holds no checklist version" };
   }
@@ -268,7 +346,7 @@ export function clipLookRefusal(id: string, sha: string, v: ClipLookVerdict): { 
     code: "clip-not-looked",
     detail:
       `source ${id} sha256=${sha}: no passing clip look record (${v.detail}). Make the sheet, look at it under the clip lines, then run: ` +
-      "npm run clip:look -- ack --clip <mp4> --spec <film-spec> --item <clip id> --answers <file> --by <name> --out <look folder>",
+      "npm run clip:look -- ack --clip <mp4> --spec <film-spec> --item <clip id> --answers <file> --by <name> --out <dir> [--still-look <dir>]",
   };
 }
 
@@ -296,6 +374,13 @@ function itemCars(spec: Json, item: string): ClipCar[] {
     const c = asObj(declared.get(String(id)));
     return { id: String(id), colour: String(c.colour), body: String(c.body) };
   });
+}
+
+/** The shot facts of the clips[] item `item`: the spec is one film:spec check passes. */
+function itemFacts(spec: Json, item: string): ShotFacts {
+  const facts = shotFacts(spec, item);
+  if (facts === undefined || facts.kind !== "clip") throw new Refusal("usage", `--item ${item} is not a clips[] id of the spec`);
+  return facts;
 }
 
 // ── the sheet ─────────────────────────────────────────────────────────────────────────
@@ -391,28 +476,59 @@ export interface SheetArgs {
   spec: string;
   item: string;
   out: string;
+  stillLook?: string;
+  placeRef?: string;
+  castRefs: { person: string; file: string }[];
 }
 
-const USAGE_SHEET = "npm run clip:look -- sheet --clip <mp4> --spec <film-spec> --item <clip id> --out <dir>";
+const USAGE_SHEET =
+  "npm run clip:look -- sheet --clip <mp4> --spec <film-spec> --item <clip id> --out <dir> " +
+  "[--still-look <dir>] [--place-ref <file>] [--cast-ref <person id>=<file>]...";
 
 export function parseSheetArgs(argv: string[]): SheetArgs {
   if (argv[0] !== "sheet") throw new Refusal("usage", `unknown verb ${argv[0] ?? "(none)"}: ${USAGE_SHEET}`);
-  const { vals } = parseFlags(argv.slice(1), ["--clip", "--spec", "--item", "--out"], USAGE_SHEET);
+  const { vals, castRefs } = parseFlags(argv.slice(1), ["--clip", "--spec", "--item", "--out", "--still-look", "--place-ref"], USAGE_SHEET);
   for (const req of ["--clip", "--spec", "--item", "--out"]) {
     if (!vals[req]) throw new Refusal("usage", `missing required argument ${req}`);
   }
-  return { clip: vals["--clip"], spec: vals["--spec"], item: vals["--item"], out: vals["--out"] };
+  return {
+    clip: vals["--clip"],
+    spec: vals["--spec"],
+    item: vals["--item"],
+    out: vals["--out"],
+    stillLook: vals["--still-look"],
+    placeRef: vals["--place-ref"],
+    castRefs,
+  };
+}
+
+/** The one passing record of the reference still `refStill` in the look folder, or null when there is not exactly one. */
+function currentReference(lookDir: string, facts: ShotFacts, refStill: string, role: RefRole, person?: string): string | null {
+  const found = referenceRecords(lookDir, facts.film, refStill, role, facts.place, person);
+  return found.length === 1 ? found[0] : null;
+}
+
+/** The reference flags of a sheet or an ack that needs a reference: --still-look is one of them. */
+function referenceFlags(a: { stillLook?: string; placeRef?: string; castRefs?: { person: string; file: string }[] }, facts: ShotFacts): string | undefined {
+  for (const [flag, file] of [["--place-ref", a.placeRef ?? ""], ...(a.castRefs ?? []).map((c): [string, string] => [`--cast-ref ${c.person}`, c.file])]) {
+    if (file !== "") notSymlinkFlag(flag, file);
+  }
+  const needs = facts.placeRef !== null || facts.castRows.length > 0;
+  if (needs && a.stillLook === undefined) throw new Refusal("usage", `missing required argument --still-look: clip ${facts.item} has a place or a person to match`);
+  return a.stillLook === undefined ? undefined : checkLookOutFolder(a.stillLook);
 }
 
 /**
- * Make the sheet of one clip in --out and return the stdout line. A refusal throws before the
- * last file is written, and the three outputs of a refused run are removed, so --out is as it
- * was.
+ * Make the sheet of one clip in --out and return the stdout. A refusal throws before the
+ * last file is written, and the outputs of a refused run are removed, so --out is as it was.
  */
 export function makeSheet(a: SheetArgs): CliResult {
   const outReal = checkLookOutFolder(a.out);
-  const cars = itemCars(readFilmSpec(a.spec), a.item);
-  if (!hasSystemFfmpeg()) throw new Refusal("ffmpeg-missing", "no system ffmpeg (the clip look needs its select, scale and tile filters)");
+  const spec = readFilmSpec(a.spec);
+  const cars = itemCars(spec, a.item);
+  const facts = itemFacts(spec, a.item);
+  const lookReal = referenceFlags(a, facts);
+  if (!hasSystemFfmpeg()) throw new Refusal("ffmpeg-missing", "no system ffmpeg (the clip look needs its select, scale, tile, hstack, vstack and pad filters)");
   const name = path.basename(a.clip);
   let sha: string;
   try {
@@ -422,11 +538,15 @@ export function makeSheet(a: SheetArgs): CliResult {
   }
   const framesDir = path.join(outReal, `${sha}.frames`);
   const sheetFile = path.join(outReal, `${sha}.sheet.png`);
+  const placeFile = path.join(outReal, `${sha}.place.png`);
+  const castFile = path.join(outReal, `${sha}.cast.png`);
   const sidecarFile = path.join(outReal, sheetFileName(sha));
   const staging = path.join(outReal, `.${sha}.frames.part`);
-  for (const p of [framesDir, sheetFile, sidecarFile, staging]) {
+  for (const p of [framesDir, sheetFile, placeFile, castFile, sidecarFile, staging]) {
     if (fs.existsSync(p)) throw new Refusal("sheet-exists", `${path.basename(p)} is already in the out folder; move the old sheet away to make a new one`);
   }
+  // the reference files are tied to their passing records before any frame is read
+  const tied = tieShotReferences(lookReal ?? outReal, facts, a.placeRef, a.castRefs);
   const { durationS, fps } = probeClip(name, a.clip);
   const times = frameTimes(durationS, fps);
   const ffmpeg = resolveSystemFfmpeg();
@@ -465,6 +585,17 @@ export function makeSheet(a: SheetArgs): CliResult {
     written.push(sheetFile);
     const { height: sheetH } = pngSize(fs.readFileSync(sheetFile));
 
+    // the reference sheets: the reference still left of the first frame, the middle one and the last
+    const picked = [0, Math.floor((times.length - 1) / 2), times.length - 1].map((i) => path.join(framesDir, `frame-${String(i).padStart(pad, "0")}.png`));
+    if (tied.placeSha !== null) {
+      writeRefSheet([[a.placeRef as string, ...picked]], placeFile);
+      written.push(placeFile);
+    }
+    if (tied.castRows.length > 0) {
+      writeRefSheet(tied.castRows.map((row) => [a.castRefs.find((c) => c.person === row.id)?.file as string, ...picked]), castFile);
+      written.push(castFile);
+    }
+
     const sidecar = {
       schema: CLIP_SHEET_SCHEMA,
       clip_sha256: sha,
@@ -474,6 +605,11 @@ export function makeSheet(a: SheetArgs): CliResult {
       frame_sha256: times.map((_, i) => sha256File(path.join(framesDir, `frame-${String(i).padStart(pad, "0")}.png`))),
       item: a.item,
       cars,
+      film: facts.film,
+      place: facts.place,
+      place_ref_sha256: tied.placeSha,
+      people: facts.people,
+      cast_ref_sha256: Object.fromEntries(tied.castShas.map((c) => [c.person, c.sha])),
       grid: { cols, rows },
       tile: { width: SHEET_TILE_WIDTH, height: Math.round(sheetH / rows) },
     };
@@ -481,26 +617,38 @@ export function makeSheet(a: SheetArgs): CliResult {
   } catch (e) {
     fs.rmSync(staging, { recursive: true, force: true });
     for (const p of written) fs.rmSync(p, { recursive: true, force: true });
+    for (const p of [placeFile, castFile]) fs.rmSync(stagingName(p), { force: true });
     throw e;
   }
-  return { code: 0, out: `clip-look: wrote ${sheetFile} clip-sha256=${sha} frames=${times.length} duration-s=${durationS} fps=${fps}\n`, err: "" };
+  const castLines = tied.castRows.map((row, k) => `${castRowLine(k + 1, row.id, row.name)}\n`).join("");
+  return { code: 0, out: `${castLines}clip-look: wrote ${sheetFile} clip-sha256=${sha} frames=${times.length} duration-s=${durationS} fps=${fps}\n`, err: "" };
 }
 
 // ── the ack ───────────────────────────────────────────────────────────────────────────
 
 const USAGE_ACK =
   "npm run clip:look -- ack --clip <mp4> --spec <film-spec> --item <clip id> --answers <file> --by <name> --out <dir> " +
-  "[--waive <line id> --reason <text>]...";
+  "[--still-look <dir>] [--waive <line id> --reason <text>]...";
 
 /**
- * The flags after the verb, each with one value (a flag given twice or without a value is
- * usage), and the --waive <line id> --reason <text> pairs, read together.
+ * The flags after the verb: each flag of `flags` with one value (given twice or without a
+ * value is usage), the --waive <line id> --reason <text> pairs read together, and each
+ * --cast-ref <person id>=<file> (split at the first =).
  */
-function parseFlags(rest: string[], flags: readonly string[], usage: string): { vals: Record<string, string>; waivers: { line: string; reason: string }[] } {
+function parseFlags(rest: string[], flags: readonly string[], usage: string): { vals: Record<string, string>; waivers: { line: string; reason: string }[]; castRefs: { person: string; file: string }[] } {
   const vals: Record<string, string> = {};
   const waivers: { line: string; reason: string }[] = [];
+  const castRefs: { person: string; file: string }[] = [];
   for (let i = 0; i < rest.length; i++) {
     const k = rest[i];
+    if (k === "--cast-ref") {
+      const value = rest[i + 1];
+      const eq = value === undefined ? -1 : value.indexOf("=");
+      if (eq <= 0 || eq === value.length - 1) throw new Refusal("usage", `bad or incomplete argument --cast-ref: ${usage}`);
+      castRefs.push({ person: value.slice(0, eq), file: value.slice(eq + 1) });
+      i += 1;
+      continue;
+    }
     if (k === "--waive") {
       const line = rest[i + 1];
       if (!line || line.startsWith("--")) throw new Refusal("look-not-passed", `--waive with no line id (${usage})`);
@@ -514,7 +662,7 @@ function parseFlags(rest: string[], flags: readonly string[], usage: string): { 
     if (k in vals) throw new Refusal("usage", `${k} is given twice`);
     vals[k] = rest[++i];
   }
-  return { vals, waivers };
+  return { vals, waivers, castRefs };
 }
 
 export interface AckArgs {
@@ -524,17 +672,20 @@ export interface AckArgs {
   answersFile: string;
   by: string;
   out: string;
+  stillLook?: string;
   waivers: { line: string; reason: string }[];
 }
 
 export function parseAckArgs(argv: string[]): AckArgs {
   if (argv[0] !== "ack") throw new Refusal("usage", `unknown verb ${argv[0] ?? "(none)"}: ${USAGE_ACK}`);
-  const { vals, waivers } = parseFlags(argv.slice(1), ["--clip", "--spec", "--item", "--answers", "--by", "--out"], USAGE_ACK);
+  const { vals, waivers, castRefs } = parseFlags(argv.slice(1), ["--clip", "--spec", "--item", "--answers", "--by", "--out", "--still-look"], USAGE_ACK);
   for (const req of ["--clip", "--spec", "--item", "--answers", "--out"]) {
     if (!vals[req]) throw new Refusal("usage", `missing required argument ${req}`);
   }
   if (vals["--by"] === undefined) throw new Refusal("usage", "missing required argument --by");
   if (vals["--by"].trim() === "") throw new Refusal("usage", "--by must name the person who looked at the clip");
+  // --cast-ref is a flag of sheet; here it is no known flag
+  if (castRefs.length > 0) throw new Refusal("usage", `bad or incomplete argument --cast-ref: ${USAGE_ACK}`);
   return {
     clip: vals["--clip"],
     spec: vals["--spec"],
@@ -542,6 +693,7 @@ export function parseAckArgs(argv: string[]): AckArgs {
     answersFile: vals["--answers"],
     by: vals["--by"].trim(),
     out: vals["--out"],
+    stillLook: vals["--still-look"],
     waivers,
   };
 }
@@ -556,7 +708,9 @@ export function ackClipLook(a: AckArgs): CliResult {
   } catch {
     throw new Refusal("input-missing", `clip ${a.clip} is not readable`);
   }
-  const cars = itemCars(readFilmSpec(a.spec), a.item);
+  const spec = readFilmSpec(a.spec);
+  const cars = itemCars(spec, a.item);
+  const facts = itemFacts(spec, a.item);
   let sheet: unknown;
   try {
     sheet = JSON.parse(fs.readFileSync(path.join(outReal, sheetFileName(sha)), "utf8"));
@@ -564,8 +718,31 @@ export function ackClipLook(a: AckArgs): CliResult {
     throw new Refusal("sheet-missing", `no ${sheetFileName(sha)} in the out folder: make the sheet of the clip for this item first`);
   }
   const s = asObj(sheet);
-  if (s.schema !== CLIP_SHEET_SCHEMA || s.clip_sha256 !== sha || s.item !== a.item || JSON.stringify(s.cars) !== JSON.stringify(cars)) {
-    throw new Refusal("sheet-missing", `the sheet ${sheetFileName(sha)} was not made for item ${a.item} with the cars the spec gives it now: make the sheet again`);
+  const again = "make the sheet again";
+  if (
+    s.schema !== CLIP_SHEET_SCHEMA ||
+    s.clip_sha256 !== sha ||
+    s.item !== a.item ||
+    s.film !== facts.film ||
+    JSON.stringify(s.cars) !== JSON.stringify(cars) ||
+    JSON.stringify(s.people) !== JSON.stringify(facts.people)
+  ) {
+    throw new Refusal("sheet-missing", `the sheet ${sheetFileName(sha)} was not made for item ${a.item} with the cars and the people the spec gives it now: ${again}`);
+  }
+  // each reference tie runs again on the records of --still-look now
+  const lookReal = referenceFlags(a, facts);
+  const castRefs = asObj(s.cast_ref_sha256);
+  const placeRef = facts.placeRef === null ? null : lookReal === undefined ? null : currentReference(lookReal, facts, facts.placeRef, "place");
+  if (s.place_ref_sha256 !== placeRef) {
+    throw new Refusal("sheet-missing", `the place reference of the sheet is not the looked reference still of ${facts.placeRef} now: ${again}`);
+  }
+  const cast: Record<string, string> = {};
+  for (const row of facts.castRows) {
+    const current = lookReal === undefined ? null : currentReference(lookReal, facts, row.ref, "people", row.id);
+    if (current === null || castRefs[row.id] !== current) {
+      throw new Refusal("sheet-missing", `the character reference of ${row.id} on the sheet is not the looked reference still of ${row.ref} now: ${again}`);
+    }
+    cast[row.id] = current;
   }
   let answersText: string;
   try {
@@ -582,7 +759,11 @@ export function ackClipLook(a: AckArgs): CliResult {
   if (typeof answers !== "object" || answers === null || Array.isArray(answers) || Object.values(answers).some((v) => typeof v !== "string")) {
     throw new Refusal("usage", `answers file ${a.answersFile} is not a JSON object of line id to a string answer`);
   }
-  const fault = clipLookFault(answers, a.waivers.map((w) => ({ line: w.line, by: a.by, reason: w.reason })), cars);
+  const fault = clipLookFault(answers, a.waivers.map((w) => ({ line: w.line, by: a.by, reason: w.reason })), cars, CLIP_LINES, {
+    place: facts.place,
+    place_ref_sha256: placeRef,
+    cast_ref_sha256: cast,
+  });
   if (fault !== null) throw new Refusal("look-not-passed", fault);
 
   const fields: ClipSheetFields = {
@@ -593,6 +774,11 @@ export function ackClipLook(a: AckArgs): CliResult {
     frame_sha256: s.frame_sha256 as string[],
     item: a.item,
     cars,
+    film: facts.film,
+    place: facts.place,
+    place_ref_sha256: placeRef,
+    people: facts.people,
+    cast_ref_sha256: cast,
   };
   const record: ClipLookRecord = {
     schema: CLIP_LOOK_SCHEMA,

@@ -56,6 +56,8 @@ const CODES = [
   "plan-drift", "plan-missing", "price-low", "ref-missing",
   "car-invalid", "car-twice", "car-list-missing", "car-colour-clause-missing", "car-colour-clash",
   "screen-colour", "layout-missing", "place-missing", "layout-clause-missing", "layout-clash",
+  "place-ref-missing", "place-ref-place", "place-ref-people", "cast-invalid", "cast-twice",
+  "cast-ref-missing", "cast-ref-people", "people-missing", "cast-missing",
 ];
 /** The ten code words of A70. */
 const A70_CODES = [
@@ -160,6 +162,12 @@ function seekerStill(spec: Any, clause: string = SEEKER_CLAUSE): Any {
 /** The good spec with no still or clip in the car park. */
 function noCarPark(spec: Any): Any {
   for (const shot of [...spec.stills, ...spec.clips]) shot.place = "other";
+  return spec;
+}
+/** The good spec with a second made-up person, Example Other, whose reference is the new no-car still still-b. */
+function withSecondPerson(spec: Any): Any {
+  spec.stills.push({ ...spec.stills[1], id: "still-b", people: ["example-other"] });
+  spec.cast.push({ id: "example-other", role: "other", name: "Example Other", ref_still: "still-b" });
   return spec;
 }
 /** A still prompt with a sentence put in before its tail clause. */
@@ -1076,7 +1084,8 @@ describe("film:spec check", () => {
       s.clips[0].place = "car-park";
       delete s.car_park;
       expect(s.stills.some((st: Any) => st.place === "car-park")).toBe(false);
-      expect(own(s)).toEqual(["layout-missing car_park: a still or clip has place car-park"]);
+      // the entry of the car park now names a street still
+      expect(own(s)).toEqual(["layout-missing car_park: a still or clip has place car-park", "place-ref-place car-park no-car-a"]);
     });
 
     it("refuses layout u-shape", () => {
@@ -1192,6 +1201,234 @@ describe("film:spec check", () => {
     });
   });
 
+  describe("place references in the spec (A71)", () => {
+    const GIVER = "example-giver";
+    const own = (s: Any): string[] => checkFilmSpec(s);
+
+    it("the good spec names the place reference of the car park and one made-up person whose reference is the car still", () => {
+      const s = good();
+      expect(s.place_refs).toEqual({ "car-park": { still: "no-car-a" } });
+      expect(s.cast).toEqual([{ id: GIVER, role: "giver", name: "Example Giver", ref_still: "car-a" }]);
+      expect(s.stills.map((st: Any) => st.people)).toEqual([[GIVER], []]);
+      expect(s.clips.map((c: Any) => c.people)).toEqual([[GIVER], [GIVER]]);
+      expect(own(s)).toEqual([]);
+    });
+
+    it("refuses a car-park still with no entry for the car park: place-ref-missing car-park, once", () => {
+      const s = good();
+      delete s.place_refs;
+      expect(ofCode(own(s), "place-ref-missing")).toEqual(["place-ref-missing car-park"]);
+    });
+
+    it("refuses the same with place_refs: {}", () => {
+      const s = good();
+      s.place_refs = {};
+      expect(ofCode(own(s), "place-ref-missing")).toEqual(["place-ref-missing car-park"]);
+    });
+
+    it("refuses an entry whose still is not a stills[] id: ref-missing naming it", () => {
+      const s = good();
+      s.place_refs["car-park"].still = "still-x";
+      expect(own(s)).toEqual(["ref-missing still-x"]);
+    });
+
+    it("refuses an entry whose still is of another place: place-ref-place", () => {
+      const s = good();
+      s.stills[0].place = "other";
+      s.place_refs["car-park"].still = "car-a";
+      expect(ofCode(own(s), "place-ref-place")).toEqual(["place-ref-place car-park car-a"]);
+    });
+
+    it("refuses an entry whose still is a clip, as ref-missing", () => {
+      const s = good();
+      s.place_refs["car-park"].still = "clip-a";
+      expect(ofCode(own(s), "ref-missing")).toEqual(["ref-missing clip-a"]);
+    });
+
+    it("refuses a place reference still that shows a person: place-ref-people", () => {
+      const s = good();
+      s.place_refs["car-park"].still = "car-a"; // the car still shows the giver
+      expect(ofCode(own(s), "place-ref-people")).toEqual(["place-ref-people car-park car-a"]);
+    });
+
+    it("refuses the key other, and a key outside the places, as spec-invalid naming the key", () => {
+      const s = good();
+      s.place_refs.other = { still: "no-car-a" };
+      expect(ofCode(own(s), "spec-invalid")).toEqual(['spec-invalid place_refs key "other" is not a place that takes a reference']);
+      const t = good();
+      t.place_refs.street = { still: "no-car-a" };
+      expect(ofCode(own(t), "spec-invalid")).toEqual(['spec-invalid place_refs key "street" is not a place that takes a reference']);
+    });
+
+    it("refuses a value that is not an object with the one key still, as spec-invalid naming the key", () => {
+      for (const value of ["no-car-a", { still: "no-car-a", note: "made up" }, {}, { still: 5 }]) {
+        const s = good();
+        s.place_refs["car-park"] = value;
+        expect(ofCode(own(s), "spec-invalid")).toEqual([`spec-invalid place_refs car-park is not an object with the one key still`]);
+      }
+    });
+
+    it("refuses place_refs that is a list: spec-invalid place_refs", () => {
+      const s = good();
+      s.place_refs = [];
+      expect(ofCode(own(s), "spec-invalid")).toEqual(["spec-invalid place_refs is not an object"]);
+    });
+
+    it("a spec whose shots are all of place other needs no place_refs, and place_refs: {} passes there", () => {
+      const noRefs = noCarPark(good());
+      delete noRefs.place_refs;
+      expect(own(noRefs)).toEqual([]);
+      const s = noCarPark(good());
+      s.place_refs = {};
+      expect(own(s)).toEqual([]);
+    });
+
+    it("a key for a place no shot uses passes", () => {
+      const s = noCarPark(good());
+      expect(s.place_refs).toEqual({ "car-park": { still: "no-car-a" } });
+      expect(own(s)).toEqual([]);
+    });
+
+    it("docs/film-spec.md names the keys and each code word of the place reference rule", () => {
+      const doc = readText(DOC);
+      for (const word of ["`place_refs`", "`place-ref-missing`", "`place-ref-place`", "`place-ref-people`", "`spec-invalid place_refs is not an object`"]) {
+        expect(doc).toContain(word);
+      }
+    });
+  });
+
+  describe("character references in the spec (A71)", () => {
+    const own = (s: Any): string[] => checkFilmSpec(s);
+
+    it("refuses a person whose role is Seeker", () => {
+      const s = good();
+      s.cast[0].role = "Seeker";
+      expect(ofCode(own(s), "cast-invalid")).toEqual(['cast-invalid example-giver role "Seeker" is not one of giver, seeker, other']);
+    });
+
+    it("refuses a person whose name is J0hn", () => {
+      const s = good();
+      s.cast[0].name = "J0hn";
+      expect(ofCode(own(s), "cast-invalid")).toEqual(['cast-invalid example-giver name "J0hn" is not one or two words of letters with one space between']);
+    });
+
+    it("refuses a cast item with a fifth key", () => {
+      const s = good();
+      s.cast[0].age = 30;
+      expect(ofCode(own(s), "cast-invalid")).toEqual(["cast-invalid example-giver unknown key age"]);
+    });
+
+    it("refuses cast that is not a list", () => {
+      const s = good();
+      s.cast = { id: "example-giver" };
+      expect(ofCode(own(s), "cast-invalid")).toEqual(["cast-invalid cast is not a list"]);
+    });
+
+    it("refuses a person id that is not a slug, naming cast[i]", () => {
+      const s = good();
+      s.cast[0].id = "Example Giver";
+      expect(line(own(s), "cast-invalid")).toBe('cast-invalid cast[0] id "Example Giver" is not lower-case letters, digits and dash');
+    });
+
+    it("refuses a person id twice", () => {
+      const s = good();
+      s.cast.push({ ...s.cast[0], name: "Example Twin" });
+      expect(ofCode(own(s), "cast-twice")).toEqual(["cast-twice example-giver"]);
+    });
+
+    it("refuses two seekers, naming the second", () => {
+      const s = withSecondPerson(good());
+      expect(own(s)).toEqual([]);
+      s.cast[0].role = "seeker";
+      s.cast[1].role = "seeker";
+      expect(ofCode(own(s), "cast-twice")).toEqual(["cast-twice example-other role seeker, which example-giver already holds"]);
+    });
+
+    it("refuses a person whose ref_still is absent, and one whose ref_still is unknown", () => {
+      const s = good();
+      delete s.cast[0].ref_still;
+      expect(ofCode(own(s), "cast-ref-missing")).toEqual(["cast-ref-missing example-giver"]);
+      const t = good();
+      t.cast[0].ref_still = "still-x";
+      expect(ofCode(own(t), "cast-ref-missing")).toEqual(["cast-ref-missing example-giver"]);
+    });
+
+    it("refuses a ref_still that is not a string, as cast-invalid", () => {
+      const s = good();
+      s.cast[0].ref_still = 5;
+      expect(ofCode(own(s), "cast-invalid")).toEqual(['cast-invalid example-giver ref_still 5 is not a stills[] id']);
+    });
+
+    it("refuses a reference still whose people is []", () => {
+      const s = good();
+      s.stills[0].people = [];
+      expect(ofCode(own(s), "cast-ref-people")).toEqual(["cast-ref-people example-giver car-a"]);
+    });
+
+    it("refuses a reference still whose people holds a second person", () => {
+      const s = withSecondPerson(good());
+      s.stills[0].people.push("example-other");
+      expect(ofCode(own(s), "cast-ref-people")).toEqual(["cast-ref-people example-giver car-a"]);
+    });
+
+    it("refuses two people naming one reference still, for the second", () => {
+      const s = good();
+      s.cast.push({ id: "example-twin", role: "other", name: "Example Twin", ref_still: "car-a" });
+      expect(ofCode(own(s), "cast-ref-people")).toEqual(["cast-ref-people example-twin car-a"]);
+    });
+
+    it("refuses a still with no people", () => {
+      const s = good();
+      delete s.stills[0].people;
+      expect(ofCode(own(s), "people-missing")).toEqual(["people-missing car-a"]);
+    });
+
+    it("refuses a clip whose people is not a list", () => {
+      const s = good();
+      s.clips[0].people = "example-giver";
+      expect(ofCode(own(s), "people-missing")).toEqual(["people-missing clip-a"]);
+    });
+
+    it("refuses a people entry that is a number", () => {
+      const s = good();
+      s.clips[0].people = [5];
+      expect(ofCode(own(s), "people-missing")).toEqual(["people-missing clip-a"]);
+    });
+
+    it("refuses an id twice in one people, each printed once", () => {
+      const s = good();
+      s.clips[0].people = ["example-giver", "example-giver"];
+      expect(ofCode(own(s), "people-missing")).toEqual(["people-missing clip-a"]);
+      expect(ofCode(own(s), "cast-missing")).toEqual([]);
+    });
+
+    it("refuses a shot that names p9, not in cast: cast-missing <item id> p9", () => {
+      const s = good();
+      s.stills[0].people.push("p9");
+      expect(ofCode(own(s), "cast-missing")).toEqual(["cast-missing car-a p9"]);
+    });
+
+    it("refuses a shot with people when there is no cast key", () => {
+      const s = good();
+      delete s.cast;
+      expect(ofCode(own(s), "cast-missing")).toEqual(["cast-missing car-a example-giver", "cast-missing clip-a example-giver", "cast-missing clip-b example-giver"]);
+    });
+
+    it("a spec whose shots all have people: [] and no cast passes", () => {
+      const s = good();
+      for (const shot of [...s.stills, ...s.clips]) shot.people = [];
+      delete s.cast;
+      expect(own(s)).toEqual([]);
+    });
+
+    it("docs/film-spec.md names the keys and each code word of the character reference rule", () => {
+      const doc = readText(DOC);
+      for (const word of ["`cast`", "`people`", "`cast-invalid`", "`cast-twice`", "`cast-ref-missing`", "`cast-ref-people`", "`people-missing`", "`cast-missing`", "`ref_still`", "`name`"]) {
+        expect(doc).toContain(word);
+      }
+    });
+  });
+
   describe("the video 1 replay (A70)", () => {
     /** A spec of made-up prompts with the faults of video 1: a red car that turns white in the ending, bays that turn, a screen that says Grey. */
     function replay(): Any {
@@ -1201,6 +1438,7 @@ describe("film:spec check", () => {
         scene: "car",
         place: "car-park",
         cars: ["seeker-car"],
+        people: [],
         driver_side: "right",
         pillar_side: "left",
         door_room: "yes",
@@ -1210,12 +1448,15 @@ describe("film:spec check", () => {
           `the car door has room to open, and ${SEEKER_CLAUSE}. ${LAYOUT}. ${STILL_TAIL_CLAUSE}.`,
         price_usd: 0.04,
       }));
+      s.place_refs = { "car-park": { still: "still-1" } }; // the stills of the good spec are gone, with its cast
+      delete s.cast;
       s.clips = [
         {
           id: "clip-end",
           start_still: "still-3",
           place: "car-park",
           cars: ["seeker-car"],
+          people: [],
           prompt: `One continuous shot: ${carClause("seeker", "white", "hatchback")}, an end bay at the corner with angled rows. No text on screen.`,
           seconds: 10,
           model: "example-model",

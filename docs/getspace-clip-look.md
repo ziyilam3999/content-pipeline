@@ -1,7 +1,8 @@
 # GetSpace clip look (row A70)
 
 A clip look record says that a named person looked at frames taken across one whole AI clip,
-under the four lines below, at a time. It is a claim by that person: it does not prove a look.
+under the seven lines below, at a time, beside the film's reference still of its place and of
+each person it shows. It is a claim by that person: it does not prove a look.
 
 The still look (`still:look`, `docs/getspace-still-look.md`) reads the start still alone. This
 look reads the made clip: in video 1 the start still passed its door line and the door then
@@ -11,22 +12,28 @@ verdict for each clip beat. A record of another checklist version refuses with
 `clip-look-stale`; an AI clip with no passing record for its sha256 (missing `--clip-look`,
 missing file, or a record that fails on content) refuses with `clip-not-looked`.
 
-## The four lines
+## The seven lines
 
-| id | car-only | line |
+| id | na | line |
 | --- | --- | --- |
-| C1 | yes | No car door or other moving part touches another car, a pillar or a wall in any frame. |
-| C2 | yes | Each car keeps the colour and body the film spec gives it in every frame. |
-| C4 | no | No logo, badge, readable text or readable licence plate shows, and no real person is shown, in any frame. |
-| C5 | yes | Every car body stays whole in every frame: nothing shows through it and no part is missing. |
+| C1 | car-only | No car door or other moving part touches another car, a pillar or a wall in any frame. |
+| C2 | car-only | Each car keeps the colour and body the film spec gives it in every frame. |
+| C3 | place | The place matches the place reference frame shown beside it: same floor, walls, light and bay layout. |
+| C4 | none | No logo, badge, readable text or readable licence plate shows, and no real person is shown, in any frame. |
+| C5 | car-only | Every car body stays whole in every frame: nothing shows through it and no part is missing. |
+| C6 | people | Each person matches the character reference shown beside them: same face, hair, body shape and clothes. |
+| C7 | bays | Every parking bay in view is taken by a car (no empty bay), and the pillars match the place reference frame (same count and paint). |
 
-Line id C3 is kept free for the place line of ticket a71-shot-refs.
-
-- checklist version `b583f9a1dcea`: the first 12 hex of the sha256 of the four line texts
+- checklist version `1d88e0e7d306`: the first 12 hex of the sha256 of the seven line texts
   joined by LF. `video/clipLook.ts` computes it from its own copy of the lines; this page holds
-  the same four lines, and a test holds the two together.
+  the same seven lines, and a test holds the two together.
 - A record of another checklist version reads as stale. `clip:edit` refuses it with
-  `clip-look-stale`: look at the clip again and ack it under the current lines.
+  `clip-look-stale`: look at the clip again and ack it under the current lines. A record of
+  ticket 8a (`clip-look/1`) reads as stale the same way.
+- C3, C6 and C7 hold the words of the still lines S7, S8 and S9. The reference stills they name
+  are declared in the film spec (`docs/film-spec.md`): `place_refs` gives one still per place,
+  `cast` one `ref_still` per made-up person.
+- The "no real person" of C4 and of S6 means no likeness of a real person, living or dead; a made-up cast person is not a real person.
 
 ## The frames
 
@@ -46,31 +53,51 @@ f its fps (the frame rate of the first video stream), both read with the bundled
 ## The sheet
 
 ```
-npm run clip:look -- sheet --clip <mp4> --spec <film-spec> --item <clip id> --out <dir>
+npm run clip:look -- sheet --clip <mp4> --spec <film-spec> --item <clip id> --out <dir> [--still-look <dir>] [--place-ref <file>] [--cast-ref <person id>=<file>]...
 ```
 
-- `--clip` is the AI clip; its sha256 names the three outputs and the record.
+- `--clip` is the AI clip; its sha256 names the outputs and the record.
 - `--spec` is the film spec of the video and `--item` the `clips[]` id of the clip. The item's
-  `cars` are read from the spec's `cars[]`, with colour and body. A spec that `film:spec check`
+  `cars` are read from the spec's `cars[]`, with colour and body, and its place, people and
+  reference stills from the spec's `place_refs` and `cast`. A spec that `film:spec check`
   refuses gives `spec-invalid`; an `--item` that is not a `clips[]` id gives `usage`.
 - `--out` is the look folder. It sits outside any repo, as the look folder of `still:look` does:
   a folder that holds a `.git` entry, or a package.json named content-pipeline, or that has
   such an entry in a parent, refuses with `out-inside-repo`.
+- A clip of a place, or one that shows a made-up person, is set beside the film's reference
+  still of that place or person. Such a clip needs three flags more:
+  - `--still-look <dir>`: the look folder that holds the passing records of the reference
+    stills. Without it the run refuses with `usage`, naming `--still-look`.
+  - `--place-ref <file>`: the place reference still, for a clip of place `car-park`. Without it
+    the run refuses with `place-ref-flag-missing`.
+  - `--cast-ref <person id>=<file>`: the reference still of one person the clip shows. One per
+    person the clip has to match; without it the run refuses with
+    `cast-ref-flag-missing <person id>`. A person the clip does not show refuses with `usage`.
+  - The tie is the one of the still look (`docs/getspace-still-look.md`): the reference still
+    has one passing record of this film in `--still-look`, and the file named is of the bytes
+    that record names. Else the run refuses with `place-ref-not-looked`,
+    `place-ref-ambiguous`, `cast-ref-not-looked <person id>` or `cast-ref-ambiguous <person id>`.
+  - A file named by `--clip`, `--place-ref` or `--cast-ref` that is a symlink refuses with
+    `usage`.
 - Without a system ffmpeg the run refuses with `ffmpeg-missing`. The filters the sheet runs are
-  `select`, `scale` and `tile`.
-- `sheet-exists`: `--out` already holds `<clip sha256>.frames/`, `<clip sha256>.sheet.png` or
-  `<clip sha256>.clipsheet.json`. A half-old frames folder is a stale sheet; move the old one
-  away to make a new one.
+  `select`, `scale` and `tile`; the reference pictures run `hstack`, `vstack` and `pad`.
+- `sheet-exists`: `--out` already holds `<clip sha256>.frames/`, `<clip sha256>.sheet.png`,
+  `<clip sha256>.place.png`, `<clip sha256>.cast.png` or `<clip sha256>.clipsheet.json`. A
+  half-old frames folder is a stale sheet; move the old one away to make a new one.
 
-`sheet` writes three files in `--out`:
+`sheet` writes its files in `--out`:
 
 - `<clip sha256>.frames/` — the N frames as PNG, in time order.
 - `<clip sha256>.sheet.png` — the frames tiled in time order, left to right and top to bottom.
-- `<clip sha256>.clipsheet.json` — schema `clip-sheet/1`:
+- `<clip sha256>.place.png` — for a clip with a place reference: the reference still, then
+  its first frame, a middle one and its last frame, side by side.
+- `<clip sha256>.cast.png` — for each person to match, one row: the character reference, then
+  the first frame, a middle one and the last frame.
+- `<clip sha256>.clipsheet.json` — schema `clip-sheet/2`:
 
 ```
 {
-  "schema": "clip-sheet/1",
+  "schema": "clip-sheet/2",
   "clip_sha256": "<sha256 of the clip file>",
   "duration_s": 4.0,
   "fps": 24,
@@ -78,25 +105,38 @@ npm run clip:look -- sheet --clip <mp4> --spec <film-spec> --item <clip id> --ou
   "frame_sha256": ["<sha256 of frame 0>", "..."],
   "item": "<the clips[] id>",
   "cars": [{ "id": "<cars[] id>", "colour": "<colour>", "body": "<body>" }],
+  "film": "<film slug>",
+  "place": "car-park",
+  "place_ref_sha256": "<sha256 of the place reference still>",
+  "people": ["<cast id>"],
+  "cast_ref_sha256": {"<cast id>": "<sha256 of that person's reference still>"},
   "grid": { "cols": 3, "rows": 3 },
   "tile": { "width": 320, "height": 534 }
 }
 ```
 
 Tile i of the sheet picture is the frame of `frame_times[i]`. The times are the frames the tool
-chose; the look reads all of them.
+chose; the look reads all of them. The stdout holds, per person to match, one line
+`cast row <n>: <person id> <name>`, then the `clip-look: wrote` line.
 
 ## The answers
 
 Each line takes one of three answers.
 
 - `yes`: the clip passes the line.
-- `na`: the line is car-only and the item shows no car (`cars: []`). On C4, and on C1, C2 or
-  C5 for an item with a car, `na` refuses.
+- `na`: the line does not ask of this clip. The table's na column says what lets na through:
+  - `car-only`: the item shows no car (`cars: []`). On C1, C2 or C5 for an item with a car,
+    `na` refuses.
+  - `none`: `na` refuses on C4, whatever the clip shows.
+  - `place` (C3): the clip's place is `other`. On a car-park clip, beside a place reference,
+    `na` refuses.
+  - `people` (C6): the clip shows no person. With a person beside a character reference, `na`
+    refuses.
+  - `bays` (C7): the clip's place is `other`. On a car-park clip `na` refuses.
 - `waived`: the person accepts a fault on the line in writing. The ack needs
   `--waive <line id> --reason <text>` for that line; the pair may repeat.
 
-A `no`, a blank, a missing line, an unknown line id (C3 today), `na` where it does not apply, a
+A `no`, a blank, a missing line, an unknown line id, `na` where it does not apply, a
 `waived` with no waive and reason for it, a `--waive` with no or a blank `--reason`, or a
 `--waive` on a line that is not answered `waived` refuses the ack with `look-not-passed` and
 names the line. A `no` cannot pass: a fault the person accepts goes into the record as a
@@ -105,22 +145,29 @@ waiver, with a name and a reason.
 ## The ack
 
 ```
-npm run clip:look -- ack --clip <mp4> --spec <film-spec> --item <clip id> --answers <file> --by <name> --out <dir> [--waive <line id> --reason <text>]...
+npm run clip:look -- ack --clip <mp4> --spec <film-spec> --item <clip id> --answers <file> --by <name> --out <dir> [--still-look <dir>] [--waive <line id> --reason <text>]...
 ```
 
 - `--answers` is JSON of line id to answer, for example
-  `{"C1": "yes", "C2": "yes", "C4": "yes", "C5": "yes"}`. A file that is not JSON, is not an
-  object, or holds a value that is not a string refuses with `usage`.
+  `{"C1": "yes", "C2": "yes", "C3": "yes", "C4": "waived", "C5": "yes", "C6": "yes", "C7": "yes"}`.
+  A file that is not JSON, is not an object, or holds a value that is not a string refuses
+  with `usage`.
 - `--by` names the person who looked. A missing or blank name refuses with `usage`.
 - `--out` is the folder the sheet was written to. The ack needs
-  `<clip sha256>.clipsheet.json` there, made for `--item` with the cars the spec gives that item
-  now; without it, or for another item or other cars, the ack refuses with `sheet-missing`.
+  `<clip sha256>.clipsheet.json` there, made for `--item` with the film, the cars and the people
+  the spec gives that item now; without it, or for another item, the ack refuses with
+  `sheet-missing`.
+- A clip with a place reference or a person to match needs `--still-look <dir>` at the ack too:
+  each tie runs again on the records that are there now. A missing `--still-look` refuses with
+  `usage`; a reference still that no longer has its one passing record there, or not the one the
+  sheet names, refuses with `sheet-missing`. The ack takes no `--place-ref` or `--cast-ref`: it
+  reads the references from the sheet.
 
 The record is one file `<clip sha256>.cliplook.json` in the look folder:
 
 ```
 {
-  "schema": "clip-look/1",
+  "schema": "clip-look/2",
   "clip_sha256": "<sha256 of the clip file>",
   "duration_s": 4.0,
   "fps": 24,
@@ -128,16 +175,21 @@ The record is one file `<clip sha256>.cliplook.json` in the look folder:
   "frame_sha256": ["<sha256 of frame 0>", "..."],
   "item": "<the clips[] id>",
   "cars": [{ "id": "<cars[] id>", "colour": "<colour>", "body": "<body>" }],
+  "film": "<film slug>",
+  "place": "car-park",
+  "place_ref_sha256": "<sha256 of the place reference still>",
+  "people": ["<cast id>"],
+  "cast_ref_sha256": {"<cast id>": "<sha256 of that person's reference still>"},
   "checklist_version": "<the checklist version above>",
-  "answers": {"C1": "yes", "C2": "yes", "C4": "waived", "C5": "yes"},
+  "answers": {"C1": "yes", "C2": "yes", "C3": "yes", "C4": "waived", "C5": "yes", "C6": "yes", "C7": "yes"},
   "waived": [{"line": "C4", "by": "<name>", "reason": "<text>"}],
   "by": "<name>",
   "time": "<UTC ISO time>"
 }
 ```
 
-The fields from `clip_sha256` to `cars` are the ones of the sheet. To ack the same clip again
-is to replace its record.
+The fields from `clip_sha256` to `cast_ref_sha256` are the ones of the sheet. To ack the same
+clip again is to replace its record.
 
 ## What clip:edit asks
 
@@ -147,8 +199,11 @@ is to replace its record.
 - A record passes when it is read on content, not on its file name: its schema and its clip
   sha256 are right; its checklist version is the current one; its frame times are the ones the
   rule above gives for the record's own `duration_s` and `fps`; it holds one frame sha256 per
-  frame time; `by` and `time` are non-blank; its answers follow the rules above against the
-  record's own `cars`; and each waived entry holds a by name and a reason.
+  frame time; it names a film and an item; its place, place reference, people and character
+  references hold together (a car-park shot holds a place reference; the character references
+  hold one sha256 per person); `by` and `time` are non-blank; its answers follow the rules above
+  against the record's own `cars`, place and people; and each waived entry holds a by name and
+  a reason.
 - The codes come after the spend codes of the same sources (`spend-missing`, `spend-unreadable`,
   `not-in-spend`, `spend-not-video`, `spend-hash-mismatch`) and before the ffmpeg check. `clip-look-stale` is given for the first
   source in spec order with a stale record, else `clip-not-looked` for the first source with no
@@ -161,5 +216,8 @@ is to replace its record.
 - The look is tied to the exact bytes named in the clip:edit spec. A re-encoded clip has
   another sha256 and needs a new sheet and a new ack.
 - A touch shorter than 0.5 s can fall between two frames and not show on the sheet.
-- `clip:edit` holds no film spec, so it takes the `duration_s`, `fps` and `cars` of a record as
-  they are written: a hand-written record can lie. The sheet and the ack are the record's way in.
+- The look is by a person, from pictures: nothing here judges a face, a bay or a pillar by
+  machine. The reference pictures on the sheet are what C3, C6 and C7 are answered against.
+- `clip:edit` holds no film spec, so it takes the `duration_s`, `fps`, `cars`, place and people
+  of a record as they are written: a hand-written record can lie about place and people. The
+  sheet and the ack are the record's way in.

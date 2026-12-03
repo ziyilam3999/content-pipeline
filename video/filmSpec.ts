@@ -16,6 +16,10 @@
  * phrase (see Known limits in docs/film-spec.md), and when car_park is declared carries the layout
  * clause on a car-park shot and holds no clash word of the declared layout. The check reads the
  * words of a prompt, not a picture.
+ *
+ * A71 (ticket 8b): each place a shot shows has one reference still (`place_refs`) and each
+ * made-up person of the film one (`cast`); a shot names the people it shows (`people`). The
+ * still and clip looks set a shot beside those references (docs/getspace-still-look.md).
  */
 
 import * as crypto from "crypto";
@@ -30,7 +34,7 @@ import { HOME_RE, NUMBER_WORDS } from "./getspaceStoryboard";
 export const SPEC_SCHEMA = "film-spec/1";
 export const PASS_LINE = "PASS film-spec";
 
-export const TOP_KEYS = ["schema", "film", "budget", "beats", "lines", "captions", "stills", "clips", "screens", "cars", "car_park", "facts"];
+export const TOP_KEYS = ["schema", "film", "budget", "beats", "lines", "captions", "stills", "clips", "screens", "cars", "car_park", "place_refs", "cast", "facts"];
 export const BEAT_KINDS = ["card", "clip", "screen", "clip-inset"];
 export const SCENES = ["car", "no-car"];
 /** Where a still or a clip is shot. */
@@ -89,8 +93,15 @@ export const LOOK_FIELDS = Object.keys(LOOK_CLAUSES);
 /** A caption text holds none of these: a note to the viewer, not caption words. */
 export const CAPTION_NOTE_CHARS = ["(", ")", "[", "]", "（", "）"];
 
-const SLUG_RE = /^[a-z0-9][a-z0-9-]*$/;
+export const SLUG_RE = /^[a-z0-9][a-z0-9-]*$/;
 const DIGIT_RE = /\p{Nd}/u;
+
+/** The keys of one cast[] item, and no other. */
+export const CAST_KEYS = ["id", "role", "name", "ref_still"];
+/** The role of a person of cast[]: the same closed list as a car's, matched exactly. */
+export const CAST_ROLES = CAR_ROLES;
+/** The name of a made-up person: one or two words of letters, one space between. */
+const NAME_RE = /^[A-Za-z]+( [A-Za-z]+)?$/;
 
 // ── small JSON helpers ─────────────────────────────────────────────────────────────────
 
@@ -269,6 +280,56 @@ export function checkFilmSpec(raw: unknown, tie: PlanTie = {}): string[] {
   });
   const bodies = [...cars.values()].map((c) => c.body);
 
+  // cast: the shape of each made-up person; an id once; the giver and the seeker one person each
+  const cast = new Map<string, string>();
+  const refOwner = new Map<string, string>(); // ref_still id -> the first person that names it
+  if (root.cast !== undefined && !Array.isArray(root.cast)) f.push("cast-invalid cast is not a list");
+  asArr(root.cast).forEach((item, i) => {
+    if (typeof item !== "object" || item === null || Array.isArray(item)) {
+      f.push(`cast-invalid cast[${i}] is not an object`);
+      return;
+    }
+    const o = item as Json;
+    const id = str(o.id);
+    const at = id !== undefined && SLUG_RE.test(id) ? id : `cast[${i}]`;
+    if (at !== id) f.push(`cast-invalid ${at} id ${show(o.id)} is not lower-case letters, digits and dash`);
+    else if (cast.has(id as string)) {
+      f.push(`cast-twice ${id}`);
+      return;
+    }
+    const role = str(o.role);
+    const ref = str(o.ref_still);
+    let ok = true;
+    if (role === undefined || !CAST_ROLES.includes(role)) {
+      f.push(`cast-invalid ${at} role ${show(o.role)} is not one of ${CAST_ROLES.join(", ")}`);
+      ok = false;
+    }
+    if (str(o.name) === undefined || !NAME_RE.test(o.name as string)) {
+      f.push(`cast-invalid ${at} name ${show(o.name)} is not one or two words of letters with one space between`);
+      ok = false;
+    }
+    if (o.ref_still !== undefined && ref === undefined) {
+      f.push(`cast-invalid ${at} ref_still ${show(o.ref_still)} is not a stills[] id`);
+      ok = false;
+    }
+    for (const k of Object.keys(o)) {
+      if (!CAST_KEYS.includes(k)) f.push(`cast-invalid ${at} unknown key ${k}`);
+    }
+    if (ok) {
+      const first = [...cast.entries()].find(([, r]) => r === role);
+      if (first && role !== "other") f.push(`cast-twice ${at} role ${role}, which ${first[0]} already holds`);
+      cast.set(at, role as string);
+    }
+    // the reference still: a stills[] id, showing that person alone
+    if (ref === undefined || !stills.has(ref)) f.push(`cast-ref-missing ${at}`);
+    else if (refOwner.has(ref)) f.push(`cast-ref-people ${at} ${ref}`);
+    else {
+      refOwner.set(ref, at);
+      const shown = stills.get(ref)?.people;
+      if (!Array.isArray(shown) || shown.length !== 1 || shown[0] !== at) f.push(`cast-ref-people ${at} ${ref}`);
+    }
+  });
+
   // car_park: read whenever the key is present; asked for by a still or clip of place car-park
   const carPark = asObj(root.car_park);
   const hasCarPark = has(root, "car_park");
@@ -286,6 +347,22 @@ export function checkFilmSpec(raw: unknown, tie: PlanTie = {}): string[] {
   /** The car list, the place, the clauses and the clash words of one still or clip. */
   const shotFaults = (id: string, o: Json): string[] => {
     const out: string[] = [];
+    // the people the picture shows: a list, each id once, each id a cast[] id
+    if (!Array.isArray(o.people)) out.push(`people-missing ${id}`);
+    else {
+      const seen = new Set<string>();
+      let twice = false;
+      for (const entry of o.people) {
+        const pid = str(entry);
+        if (pid === undefined) twice = true; // one line for the shot, as for a twice-used id
+        else if (seen.has(pid)) twice = true;
+        else seen.add(pid);
+      }
+      if (twice) out.push(`people-missing ${id}`);
+      for (const pid of seen) {
+        if (!cast.has(pid)) out.push(`cast-missing ${id} ${pid}`);
+      }
+    }
     // the cars the picture shows: a list, each id once, each id a cars[] id
     let shown: string[] = [];
     if (!Array.isArray(o.cars)) out.push(`car-list-missing ${id}`);
@@ -438,6 +515,38 @@ export function checkFilmSpec(raw: unknown, tie: PlanTie = {}): string[] {
     f.push(...shotFaults(id, o));
   }
 
+  // place_refs: one reference still for each place a still or clip shows; the still of an entry is
+  // read for a place a shot shows (a key for a place no shot uses passes)
+  const placeRefs = new Map<string, string>();
+  const shownPlaces = new Set([...stills.values(), ...clips.values()].map((o) => o.place as string));
+  if (root.place_refs !== undefined && (typeof root.place_refs !== "object" || root.place_refs === null || Array.isArray(root.place_refs))) {
+    f.push("spec-invalid place_refs is not an object");
+  }
+  for (const [place, entry] of Object.entries(asObj(root.place_refs))) {
+    if (place === "other" || !PLACES.includes(place)) {
+      f.push(`spec-invalid place_refs key ${show(place)} is not a place that takes a reference`);
+      continue;
+    }
+    const o = asObj(entry);
+    if (typeof entry !== "object" || entry === null || Array.isArray(entry) || Object.keys(entry).length !== 1 || str(o.still) === undefined) {
+      f.push(`spec-invalid place_refs ${place} is not an object with the one key still`);
+      continue;
+    }
+    const ref = o.still as string;
+    placeRefs.set(place, ref);
+    if (!shownPlaces.has(place)) continue;
+    const still = stills.get(ref);
+    if (still === undefined) f.push(`ref-missing ${ref}`);
+    else {
+      // the reference still is of that place and shows no person
+      if (still.place !== place) f.push(`place-ref-place ${place} ${ref}`);
+      if (Array.isArray(still.people) && still.people.length > 0) f.push(`place-ref-people ${place} ${ref}`);
+    }
+  }
+  for (const place of shownPlaces) {
+    if (place !== "other" && PLACES.includes(place) && !placeRefs.has(place)) f.push(`place-ref-missing ${place}`);
+  }
+
   // screens: the colour of a car as the app screen shows it
   for (const [id, o] of screens) {
     if (o.car_text === undefined) continue;
@@ -513,6 +622,58 @@ export function checkFilmSpec(raw: unknown, tie: PlanTie = {}): string[] {
     }
   }
   return f;
+}
+
+// ── the facts of one shot (the looks read them) ─────────────────────────────────────────
+
+/** A person of cast[] whose reference a sheet sets beside the shot. */
+export interface CastRow {
+  id: string;
+  name: string;
+  /** The stills[] id of the person's reference still. */
+  ref: string;
+}
+
+export interface ShotFacts {
+  kind: "still" | "clip";
+  /** The stills[] or clips[] id of the item. */
+  item: string;
+  film: string;
+  /** The scene of a still; "" for a clip. */
+  scene: string;
+  place: string;
+  /** The cast ids of the people the picture shows, each once. */
+  people: string[];
+  /** The stills[] id of the place reference; null for place other and for the place reference still itself. */
+  placeRef: string | null;
+  /** The people other than the one this still is the reference of. */
+  castRows: CastRow[];
+}
+
+/**
+ * The facts of the item `item` of a spec that passes checkFilmSpec; undefined when the spec
+ * holds no still or clip of that id.
+ */
+export function shotFacts(raw: unknown, item: string): ShotFacts | undefined {
+  const root = asObj(raw);
+  const find = (key: string): Json | undefined => asArr(root[key]).map(asObj).find((o) => o.id === item);
+  const still = find("stills");
+  const shot = still ?? find("clips");
+  if (shot === undefined) return undefined;
+  const kind = still === undefined ? "clip" : "still";
+  const place = str(shot.place) ?? "";
+  const people = asArr(shot.people).map(String);
+  const ref = place === "other" ? undefined : str(asObj(asObj(root.place_refs)[place]).still);
+  const placeRef = ref === undefined || (kind === "still" && ref === item) ? null : ref;
+  const byId = new Map(asArr(root.cast).map(asObj).map((c) => [String(c.id), c]));
+  const castRows: CastRow[] = [];
+  for (const id of people) {
+    const c = byId.get(id);
+    const refStill = str(c?.ref_still);
+    if (c === undefined || refStill === undefined || (kind === "still" && refStill === item)) continue;
+    castRows.push({ id, name: str(c.name) ?? "", ref: refStill });
+  }
+  return { kind, item, film: str(asObj(root.film).slug) ?? "", scene: kind === "still" ? (str(shot.scene) ?? "") : "", place, people, placeRef, castRows };
 }
 
 // ── the command line ───────────────────────────────────────────────────────────────────
