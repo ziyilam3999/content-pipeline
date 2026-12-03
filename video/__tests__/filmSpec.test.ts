@@ -4,6 +4,9 @@
  * A spec built in the test goes through checkFilmSpec with the two plan files of the fixture
  * folder loaded; the file-based cases go through runFilmSpec. Each refusal line starts with
  * its code word, so a case looks for the line that starts with its code and names its id.
+ *
+ * A70 (the car, the bays): those cases change the prompt of a shot, so most of them read the
+ * faults of the spec on its own (no plan tie); the prompts and the app text are made up.
  */
 import * as crypto from "crypto";
 import * as fs from "fs";
@@ -14,9 +17,18 @@ import { loadPlan as loadStillPlan, StillPlan } from "../../adapters/stillEdit";
 import { loadPlan as loadTryoutPlan, RunwayPlan } from "../../adapters/runway";
 import { PAID_SPEND_CAP_USD, usdToMicro } from "../../adapters/videogen";
 import {
+  CAR_CLAUSES,
+  CAR_ROLES,
+  CAR_WORDS,
   checkFilmSpec,
   CLIP_WORDS,
   CliResult,
+  COLOUR_WORDS,
+  colourPhrases,
+  LAYOUTS,
+  LAYOUT_CLAUSES,
+  LAYOUT_CLASH_WORDS,
+  layoutClashes,
   LOOK_CLAUSES,
   LOOK_FIELDS,
   PASS_LINE,
@@ -24,6 +36,7 @@ import {
   SPEC_SCHEMA,
   STILL_TAIL_CLAUSE,
   TOP_KEYS,
+  carClause,
 } from "../filmSpec";
 import { HOME_RE, NUMBER_WORDS } from "../getspaceStoryboard";
 
@@ -41,7 +54,24 @@ const CODES = [
   "look-clause-missing", "tail-clause-missing", "clip-prompt", "line-digit", "caption-note",
   "ui-over-footage", "budget-missing", "ledger-path", "cap-above-engine", "over-budget",
   "plan-drift", "plan-missing", "price-low", "ref-missing",
+  "car-invalid", "car-twice", "car-list-missing", "car-colour-clause-missing", "car-colour-clash",
+  "screen-colour", "layout-missing", "place-missing", "layout-clause-missing", "layout-clash",
 ];
+/** The ten code words of A70. */
+const A70_CODES = [
+  "car-invalid", "car-twice", "car-list-missing", "car-colour-clause-missing", "car-colour-clash",
+  "screen-colour", "layout-missing", "place-missing", "layout-clause-missing", "layout-clash",
+];
+
+/** The clause of the only layout, and the two car clauses of the good spec. */
+const LAYOUT = LAYOUT_CLAUSES["straight-rows"];
+const GIVER_CLAUSE = carClause("giver", "white", "hatchback");
+const SEEKER_CLAUSE = carClause("seeker", "red", "hatchback");
+
+/** The lines that start with the code word. */
+function ofCode(lines: string[], code: string): string[] {
+  return lines.filter((l) => l === code || l.startsWith(`${code} `));
+}
 
 type Any = Record<string, any>;
 
@@ -115,6 +145,32 @@ function withoutClause(prompt: string, field: string, value: string): string {
   const clause = LOOK_CLAUSES[field][value];
   expect(prompt.toLowerCase()).toContain(clause);
   return prompt.replace(new RegExp(clause, "i"), "the street outside is quiet");
+}
+/** The refusal lines of a spec built in the test, on its own: no plan tie, so a changed prompt adds no plan line. */
+function own(spec: unknown): string[] {
+  return checkFilmSpec(spec);
+}
+/** The good spec with its car still showing the seeker's car: the seeker clause in place of the giver clause. */
+function seekerStill(spec: Any, clause: string = SEEKER_CLAUSE): Any {
+  spec.stills[0].cars = ["seeker-car"];
+  expect(spec.stills[0].prompt).toContain(GIVER_CLAUSE);
+  spec.stills[0].prompt = spec.stills[0].prompt.replace(GIVER_CLAUSE, clause);
+  return spec;
+}
+/** The good spec with no still or clip in the car park. */
+function noCarPark(spec: Any): Any {
+  for (const shot of [...spec.stills, ...spec.clips]) shot.place = "other";
+  return spec;
+}
+/** A still prompt with a sentence put in before its tail clause. */
+function addBeforeTail(prompt: string, sentence: string): string {
+  expect(prompt.toLowerCase()).toContain(STILL_TAIL_CLAUSE);
+  return prompt.replace(new RegExp(STILL_TAIL_CLAUSE, "i"), `${sentence} ${STILL_TAIL_CLAUSE}`);
+}
+/** A prompt with the layout clause taken out. */
+function withoutLayout(prompt: string): string {
+  expect(prompt.toLowerCase()).toContain(LAYOUT);
+  return prompt.replace(new RegExp(LAYOUT, "i"), "The bays stretch ahead");
 }
 
 describe("film:spec check", () => {
@@ -298,7 +354,7 @@ describe("film:spec check", () => {
   describe("exact prompt words", () => {
     it("refuses a still prompt that lacks the tail clause", () => {
       const s = good();
-      s.stills[1].prompt = "A plain grey wall in soft daylight.";
+      s.stills[1].prompt = `A plain grey wall in soft daylight. ${LAYOUT}.`;
       const l = faults(s);
       const tail = l.filter((x) => x.startsWith("tail-clause-missing"));
       expect(tail).toEqual(["tail-clause-missing no-car-a"]);
@@ -528,7 +584,7 @@ describe("film:spec check", () => {
     });
     it("refuses a still prompt that differs from the plan by its tail clause", () => {
       const s = good();
-      s.stills[1].prompt = s.stills[1].prompt.replace(new RegExp(STILL_TAIL_CLAUSE, "i"), "A plain grey wall.");
+      s.stills[1].prompt = s.stills[1].prompt.replace(new RegExp(STILL_TAIL_CLAUSE, "i"), `A plain grey wall. ${LAYOUT}.`);
       expect(s.stills[1].prompt).not.toMatch(/licence/i);
       const l = faults(s);
       expect(l).toEqual(["tail-clause-missing no-car-a", "plan-drift no-car-a prompt"]);
@@ -698,6 +754,532 @@ describe("film:spec check", () => {
       const s = good();
       s.beats[3].inset_screen = "clip-a";
       expect(faults(s)).toEqual(["ref-missing clip-a"]);
+    });
+  });
+
+  describe("cars and bays of the film (A70)", () => {
+    it("the good spec declares a giver car, a seeker car, one layout and a no-car still in the car park", () => {
+      const s = good();
+      expect(s.cars.map((c: Any) => c.role)).toEqual(["giver", "seeker"]);
+      expect(s.car_park).toEqual({ layout: "straight-rows" });
+      expect(s.stills[1]).toMatchObject({ scene: "no-car", place: "car-park", cars: [] });
+      for (const shot of [...s.stills, ...s.clips]) expect(shot.prompt.toLowerCase()).toContain(LAYOUT);
+    });
+
+    it("the word form is lower case and splits at each character that is not a letter", () => {
+      const s = good();
+      s.stills[1].prompt = addBeforeTail(s.stills[1].prompt, "A grey car-park and a whitewashed car; a red car parked by an end-bay.");
+      expect(own(s)).toEqual(['car-colour-clash no-car-a "red car"', 'layout-clash no-car-a "end bay"']);
+    });
+
+    it("refuses a car whose role is Giver", () => {
+      const s = good();
+      s.cars[0].role = "Giver";
+      expect(own(s)).toEqual(['car-invalid giver-car role "Giver" is not one of giver, seeker, other']);
+    });
+
+    it("refuses a car whose colour is sparkly", () => {
+      const s = good();
+      s.cars[0].colour = "sparkly";
+      const l = own(s);
+      expect(ofCode(l, "car-invalid")).toEqual([
+        'car-invalid giver-car colour "sparkly" is not one or two words of lower-case letters whose last word is a colour word',
+      ]);
+      // a car of a colour that is not a colour word owns no colour: its white clause clashes too
+      expect(ofCode(l, "car-colour-clash")).toHaveLength(3);
+    });
+
+    it("refuses a car whose colour holds two spaces", () => {
+      const s = good();
+      s.cars[0].colour = "dark  grey";
+      const l = own(s);
+      expect(ofCode(l, "car-invalid")).toEqual([
+        'car-invalid giver-car colour "dark  grey" is not one or two words of lower-case letters whose last word is a colour word',
+      ]);
+    });
+
+    it("refuses a car with no body", () => {
+      const s = good();
+      delete s.cars[1].body;
+      expect(own(s)).toEqual(['car-invalid seeker-car body missing is not one word of lower-case letters that is not a colour word']);
+    });
+
+    it("refuses a car whose body is a colour word", () => {
+      const s = good();
+      s.cars[1].body = "red";
+      expect(ofCode(own(s), "car-invalid")).toEqual([
+        'car-invalid seeker-car body "red" is not one word of lower-case letters that is not a colour word',
+      ]);
+    });
+
+    it("refuses a car whose id is not a slug, naming cars[i]", () => {
+      const s = good();
+      s.cars[0].id = "Seeker Car";
+      const l = own(s);
+      expect(l[0]).toBe('car-invalid cars[0] id "Seeker Car" is not lower-case letters, digits and dash');
+      expect(ofCode(l, "ref-missing")).toEqual(["ref-missing giver-car", "ref-missing giver-car", "ref-missing giver-car"]);
+    });
+
+    it("refuses a car id twice, also when the two cars differ in colour", () => {
+      const s = good();
+      s.cars.push({ ...s.cars[1], colour: "blue" });
+      expect(own(s)).toEqual(["car-twice seeker-car"]);
+    });
+
+    it("refuses two seekers, naming both ids", () => {
+      const s = good();
+      s.cars[0].role = "seeker";
+      const l = own(s);
+      refuse(l, "car-twice", "seeker-car");
+      expect(ofCode(l, "car-twice")).toEqual(["car-twice seeker-car role seeker, which giver-car already holds"]);
+    });
+
+    it("passes two cars of role other", () => {
+      const s = good();
+      s.cars.push(
+        { id: "other-a", role: "other", colour: "blue", body: "van" },
+        { id: "other-b", role: "other", colour: "green", body: "sedan" },
+      );
+      expect(own(s)).toEqual([]);
+    });
+
+    it("refuses a spec with no cars", () => {
+      const s = good();
+      delete s.cars;
+      expect(line(own(s), "car-invalid")).toBe("car-invalid cars is not a list");
+    });
+
+    it("refuses a spec whose cars is not a list", () => {
+      const s = good();
+      s.cars = "giver-car";
+      expect(line(own(s), "car-invalid")).toBe("car-invalid cars is not a list");
+    });
+  });
+
+  describe("the cars a shot shows (A70)", () => {
+    it("refuses a still with no cars field", () => {
+      const s = good();
+      delete s.stills[0].cars;
+      refuse(own(s), "car-list-missing", "car-a");
+    });
+
+    it("refuses a clip whose cars is not a list", () => {
+      const s = good();
+      s.clips[0].cars = "giver-car";
+      refuse(own(s), "car-list-missing", "clip-a");
+    });
+
+    it("refuses a car still with an empty cars list", () => {
+      const s = good();
+      s.stills[0].cars = [];
+      expect(ofCode(own(s), "car-list-missing")).toEqual(["car-list-missing car-a"]);
+    });
+
+    it("refuses a no-car still with a car in its cars list", () => {
+      const s = good();
+      s.stills[1].cars = ["giver-car"];
+      refuse(own(s), "car-list-missing", "no-car-a");
+    });
+
+    it("refuses the same car id twice in one clip, with one line", () => {
+      const s = good();
+      s.clips[0].cars = ["giver-car", "giver-car"];
+      expect(own(s)).toEqual(["car-list-missing clip-a"]);
+    });
+
+    it("refuses a cars id that cars[] does not hold", () => {
+      const s = good();
+      s.stills[0].cars = ["giver-car", "other-car"];
+      expect(own(s)).toEqual(["ref-missing other-car"]);
+    });
+  });
+
+  describe("the colour clause in the prompt (A70)", () => {
+    it("refuses a car still whose prompt lost the clause of the seeker's car", () => {
+      const s = seekerStill(good());
+      s.stills[0].prompt = s.stills[0].prompt.replace(SEEKER_CLAUSE, "the seeker waits by the door");
+      expect(ofCode(own(s), "car-colour-clause-missing")).toEqual(["car-colour-clause-missing car-a seeker-car"]);
+    });
+
+    it("refuses a clip whose prompt lost the clause of the giver's car", () => {
+      const s = good();
+      s.clips[0].prompt = s.clips[0].prompt.replace(GIVER_CLAUSE, "the door opens");
+      expect(ofCode(own(s), "car-colour-clause-missing")).toEqual(["car-colour-clause-missing clip-a giver-car"]);
+    });
+
+    it("refuses a red seeker whose still clause names a white hatchback: the clause is missing and the colour clashes", () => {
+      const s = seekerStill(good(), carClause("seeker", "white", "hatchback"));
+      expect(own(s)).toEqual(["car-colour-clause-missing car-a seeker-car", 'car-colour-clash car-a "white hatchback"']);
+    });
+
+    it("passes an orange seeker with an, and refuses a orange", () => {
+      const s = good();
+      s.cars[1].colour = "orange";
+      s.screens[0].car_text[0].text = "Orange";
+      seekerStill(s, carClause("seeker", "orange", "hatchback"));
+      expect(own(s)).toEqual([]);
+      s.stills[0].prompt = s.stills[0].prompt.replace("an orange hatchback", "a orange hatchback");
+      expect(own(s)).toEqual(["car-colour-clause-missing car-a seeker-car"]);
+    });
+
+    it("passes a clause written with U+2019 in place of the apostrophe", () => {
+      const s = seekerStill(good());
+      s.stills[0].prompt = s.stills[0].prompt.replace("the seeker's car", "the seeker’s car");
+      expect(s.stills[0].prompt).toContain("’");
+      expect(own(s)).toEqual([]);
+    });
+
+    it("docs/film-spec.md holds the three car clause templates of the code", () => {
+      const doc = readText(DOC);
+      for (const role of CAR_ROLES) expect(doc).toContain(CAR_CLAUSES[role]);
+    });
+  });
+
+  describe("no second colour in the prompt (A70)", () => {
+    it("refuses a seeker-only still whose prompt also says a white hatchback", () => {
+      const s = seekerStill(good());
+      s.stills[0].prompt = addBeforeTail(s.stills[0].prompt, "A white hatchback stands in the next bay.");
+      expect(own(s)).toEqual(['car-colour-clash car-a "white hatchback"']);
+    });
+
+    it("refuses two white hatchbacks in a seeker-only still", () => {
+      const s = seekerStill(good());
+      s.stills[0].prompt = addBeforeTail(s.stills[0].prompt, "Two white hatchbacks stand in the next bay.");
+      expect(own(s)).toEqual(['car-colour-clash car-a "white hatchbacks"']);
+    });
+
+    it("refuses a clip with no car whose prompt says a red car", () => {
+      const s = good();
+      s.clips[0].cars = [];
+      s.clips[0].prompt = s.clips[0].prompt.replace(GIVER_CLAUSE, "A red car passes");
+      expect(own(s)).toEqual(['car-colour-clash clip-a "red car"']);
+    });
+
+    it("refuses a clip with no car whose prompt says a red vehicle", () => {
+      const s = good();
+      s.clips[0].cars = [];
+      s.clips[0].prompt = s.clips[0].prompt.replace(GIVER_CLAUSE, "A red vehicle passes");
+      expect(own(s)).toEqual(['car-colour-clash clip-a "red vehicle"']);
+    });
+
+    it("passes grey car in a prompt for a car of colour gray", () => {
+      const s = good();
+      s.cars[0].colour = "gray";
+      const gray = carClause("giver", "gray", "hatchback");
+      for (const shot of [s.stills[0], s.clips[0], s.clips[1]]) shot.prompt = shot.prompt.replace(GIVER_CLAUSE, gray);
+      s.stills[0].prompt = addBeforeTail(s.stills[0].prompt, "A grey car waits beyond.");
+      expect(own(s)).toEqual([]);
+    });
+
+    it("passes soft grey daylight and a white arrow: not colour phrases", () => {
+      const s = good();
+      s.stills[1].prompt = addBeforeTail(s.stills[1].prompt, "A white arrow points ahead.");
+      expect(s.stills[1].prompt).toContain("soft grey daylight");
+      expect(own(s)).toEqual([]);
+    });
+
+    it("passes a dim grey car park with no grey car", () => {
+      const s = good();
+      s.stills[1].prompt = addBeforeTail(s.stills[1].prompt, "A dim grey car park stretches ahead.");
+      expect(own(s)).toEqual([]);
+    });
+
+    it("passes a bored car park attendant", () => {
+      const s = good();
+      s.stills[1].prompt = addBeforeTail(s.stills[1].prompt, "A bored car park attendant leans on the rail.");
+      expect(own(s)).toEqual([]);
+    });
+
+    it("refuses blue roadster: a colour phrase of a body word that is not in the fixed list", () => {
+      expect(CAR_WORDS).not.toContain("roadster");
+      const s = good();
+      s.cars[0].body = "roadster";
+      const roadster = carClause("giver", "white", "roadster");
+      for (const shot of [s.stills[0], s.clips[0], s.clips[1]]) shot.prompt = shot.prompt.replace(GIVER_CLAUSE, roadster);
+      s.stills[1].prompt = addBeforeTail(s.stills[1].prompt, "A blue roadster stands in the next bay.");
+      expect(own(s)).toEqual(['car-colour-clash no-car-a "blue roadster"']);
+    });
+  });
+
+  describe("the car colour on an app screen (A70)", () => {
+    it("refuses screen text Grey for a red seeker: the video 1 fault", () => {
+      const s = good();
+      s.screens[0].car_text = [{ car: "seeker-car", text: "Grey" }];
+      expect(own(s)).toEqual(["screen-colour screen-a seeker-car"]);
+    });
+
+    it("passes screen text RED for a red seeker", () => {
+      const s = good();
+      s.screens[0].car_text = [{ car: "seeker-car", text: "RED" }];
+      expect(own(s)).toEqual([]);
+    });
+
+    it("passes screen text Dark Grey for a car of colour dark grey", () => {
+      const s = good();
+      s.cars.push({ id: "other-car", role: "other", colour: "dark grey", body: "sedan" });
+      s.screens[0].car_text = [{ car: "seeker-car", text: "Red" }, { car: "other-car", text: "Dark Grey" }];
+      expect(own(s)).toEqual([]);
+    });
+
+    it("passes screen text gray for a car of colour grey", () => {
+      const s = good();
+      s.cars.push({ id: "other-car", role: "other", colour: "grey", body: "sedan" });
+      s.screens[0].car_text = [{ car: "other-car", text: "gray" }];
+      expect(own(s)).toEqual([]);
+    });
+
+    it("refuses empty screen text", () => {
+      const s = good();
+      s.screens[0].car_text = [{ car: "seeker-car", text: "" }];
+      expect(own(s)).toEqual(["screen-colour screen-a seeker-car"]);
+    });
+
+    it("refuses screen text of three words", () => {
+      const s = good();
+      s.cars.push({ id: "other-car", role: "other", colour: "dark grey", body: "sedan" });
+      s.screens[0].car_text = [{ car: "other-car", text: "Dark Metal Grey" }];
+      expect(own(s)).toEqual(["screen-colour screen-a other-car"]);
+    });
+
+    it("refuses screen text for a car the spec does not hold", () => {
+      const s = good();
+      s.screens[0].car_text = [{ car: "car-x", text: "Red" }];
+      expect(own(s)).toEqual(["ref-missing car-x"]);
+    });
+
+    it("refuses a car_text that is not a list of { car, text }, naming the screen", () => {
+      const s = good();
+      s.screens[0].car_text = "Grey";
+      expect(own(s)).toEqual(["spec-invalid screens.screen-a.car_text is not a list of { car, text }"]);
+      const t = good();
+      t.screens[0].car_text = [{ car: "seeker-car", text: "Red" }, { text: "Red" }];
+      expect(own(t)).toEqual(["spec-invalid screens.screen-a.car_text is not a list of { car, text }"]);
+    });
+
+    it("passes a screen with no car_text", () => {
+      const s = good();
+      delete s.screens[0].car_text;
+      expect(own(s)).toEqual([]);
+    });
+  });
+
+  describe("the bay layout (A70)", () => {
+    it("refuses a car-park still when car_park is absent", () => {
+      const s = good();
+      delete s.car_park;
+      expect(ofCode(own(s), "layout-missing")).toEqual(["layout-missing car_park: a still or clip has place car-park"]);
+    });
+
+    it("refuses a car-park clip with no car-park still when car_park is absent", () => {
+      const s = noCarPark(good());
+      s.clips[0].place = "car-park";
+      delete s.car_park;
+      expect(s.stills.some((st: Any) => st.place === "car-park")).toBe(false);
+      expect(own(s)).toEqual(["layout-missing car_park: a still or clip has place car-park"]);
+    });
+
+    it("refuses layout u-shape", () => {
+      const s = good();
+      s.car_park.layout = "u-shape";
+      expect(ofCode(own(s), "layout-missing")).toEqual(['layout-missing car_park.layout "u-shape" is not one of straight-rows']);
+    });
+
+    it("refuses an absent layout when car_park is present", () => {
+      const s = good();
+      delete s.car_park.layout;
+      expect(ofCode(own(s), "layout-missing")).toEqual(["layout-missing car_park.layout missing is not one of straight-rows"]);
+    });
+
+    it("refuses an extra key inside car_park", () => {
+      const s = good();
+      s.car_park.extra = 1;
+      expect(own(s)).toEqual(["spec-invalid car_park unknown key extra"]);
+    });
+
+    it("refuses layout u-shape in a spec with no car-park shot", () => {
+      const s = noCarPark(good());
+      s.car_park.layout = "u-shape";
+      expect(ofCode(own(s), "layout-missing")).toEqual(['layout-missing car_park.layout "u-shape" is not one of straight-rows']);
+    });
+
+    it("passes a spec with no car-park shot and no car_park", () => {
+      const s = noCarPark(good());
+      delete s.car_park;
+      expect(own(s)).toEqual([]);
+    });
+  });
+
+  describe("the place of a shot (A70)", () => {
+    it("refuses a still with no place", () => {
+      const s = good();
+      delete s.stills[0].place;
+      expect(own(s)).toEqual(["place-missing car-a"]);
+    });
+
+    it("refuses a clip whose place is unknown", () => {
+      const s = good();
+      s.clips[0].place = "street";
+      expect(own(s)).toEqual(['place-missing clip-a place "street"']);
+    });
+  });
+
+  describe("the layout clause in the prompt (A70)", () => {
+    it("refuses a car-park still without the layout clause", () => {
+      const s = good();
+      s.stills[1].prompt = withoutLayout(s.stills[1].prompt);
+      expect(ofCode(own(s), "layout-clause-missing")).toEqual(["layout-clause-missing no-car-a"]);
+    });
+
+    it("refuses a car-park clip without the layout clause", () => {
+      const s = good();
+      s.clips[0].prompt = withoutLayout(s.clips[0].prompt);
+      expect(ofCode(own(s), "layout-clause-missing")).toEqual(["layout-clause-missing clip-a"]);
+    });
+
+    it("passes a still of place other without the layout clause", () => {
+      const s = good();
+      s.stills[0].place = "other";
+      s.stills[0].prompt = withoutLayout(s.stills[0].prompt);
+      expect(own(s)).toEqual([]);
+    });
+
+    it("docs/film-spec.md holds the clause of each layout and each clash word entry of the code", () => {
+      const doc = readText(DOC);
+      for (const layout of LAYOUTS) {
+        expect(doc).toContain(LAYOUT_CLAUSES[layout]);
+        expect(LAYOUT_CLASH_WORDS[layout].length).toBeGreaterThan(5);
+        for (const entry of LAYOUT_CLASH_WORDS[layout]) expect(doc).toContain(`\`${entry}\``);
+      }
+    });
+  });
+
+  describe("no other bay layout in the prompt (A70)", () => {
+    it.each([
+      ["corner bay", "corner bay"],
+      ["U-shaped", "u shaped"],
+      ["end bays", "end bays"],
+      ["angled rows", "angled rows"],
+    ])("refuses %s in a car-park prompt", (word, printed) => {
+      const s = good();
+      s.stills[1].prompt = addBeforeTail(s.stills[1].prompt, `The walkway ends at a ${word} today.`);
+      expect(own(s)).toEqual([`layout-clash no-car-a "${printed}"`]);
+    });
+
+    it.each([["cornering"], ["a low angled view"], ["the corner of the frame"]])("passes %s: no clash word", (text) => {
+      const s = good();
+      s.stills[1].prompt = addBeforeTail(s.stills[1].prompt, `The shot shows ${text}.`);
+      expect(own(s)).toEqual([]);
+    });
+
+    it("refuses a clash word in a clip and in a prompt of place other: the clash words run on each prompt", () => {
+      const s = good();
+      s.clips[0].prompt = s.clips[0].prompt.replace("No text on screen.", "An end bay sits at the far wall. No text on screen.");
+      expect(ofCode(own(s), "layout-clash")).toEqual(['layout-clash clip-a "end bay"']);
+      const t = noCarPark(good());
+      t.stills[0].prompt = addBeforeTail(t.stills[0].prompt, "A herringbone ramp rises behind.");
+      expect(ofCode(own(t), "layout-clash")).toEqual(['layout-clash car-a "herringbone"']);
+    });
+
+    it("prints each clash word of a prompt, and each colour phrase, once", () => {
+      const s = seekerStill(good());
+      s.stills[0].prompt = addBeforeTail(
+        s.stills[0].prompt,
+        "A white hatchback and another white hatchback wait in an end bay, an end bay with a blue van.",
+      );
+      expect(ofCode(own(s), "car-colour-clash")).toEqual(['car-colour-clash car-a "white hatchback"', 'car-colour-clash car-a "blue van"']);
+      expect(ofCode(own(s), "layout-clash")).toEqual(['layout-clash car-a "end bay"']);
+    });
+  });
+
+  describe("the video 1 replay (A70)", () => {
+    /** A spec of made-up prompts with the faults of video 1: a red car that turns white in the ending, bays that turn, a screen that says Grey. */
+    function replay(): Any {
+      const s = good();
+      s.stills = [1, 2, 3].map((n) => ({
+        id: `still-${n}`,
+        scene: "car",
+        place: "car-park",
+        cars: ["seeker-car"],
+        driver_side: "right",
+        pillar_side: "left",
+        door_room: "yes",
+        prompt:
+          `Photorealistic view from the passenger footwell of a parked hatchback in an indoor car park, soft grey daylight, ` +
+          `portrait format. The driver sits on the right side of the car and the pillar is on the left side of the car; ` +
+          `the car door has room to open, and ${SEEKER_CLAUSE}. ${LAYOUT}. ${STILL_TAIL_CLAUSE}.`,
+        price_usd: 0.04,
+      }));
+      s.clips = [
+        {
+          id: "clip-end",
+          start_still: "still-3",
+          place: "car-park",
+          cars: ["seeker-car"],
+          prompt: `One continuous shot: ${carClause("seeker", "white", "hatchback")}, an end bay at the corner with angled rows. No text on screen.`,
+          seconds: 10,
+          model: "example-model",
+          price_usd: 0.25,
+        },
+      ];
+      s.beats = [
+        { n: 1, kind: "card", seconds: 10, line: "line-1" },
+        { n: 2, kind: "clip", source: "clip-end", seconds: 10, caption: "cap-1" },
+      ];
+      s.screens[0].car_text = [{ car: "seeker-car", text: "Grey" }];
+      return s;
+    }
+
+    it("a70 replay: the video 1 faults refuse", () => {
+      const r = run(["--spec", writeSpec(replay())]);
+      expect(r.code).toBe(2);
+      expect(r.out).not.toContain(PASS_LINE);
+      const l = errLines(r);
+      const named = l.filter((x) => x.includes("clip-end") || x.includes("screen-a"));
+      // the ending clip holds three faults: no red clause, a white hatchback, another layout and no layout clause
+      expect(named).toEqual([
+        "car-colour-clause-missing clip-end seeker-car",
+        'car-colour-clash clip-end "white hatchback"',
+        "layout-clause-missing clip-end",
+        'layout-clash clip-end "end bay"',
+        'layout-clash clip-end "angled rows"',
+        "screen-colour screen-a seeker-car",
+      ]);
+      expect(l).toEqual(named);
+
+      // the same spec with its colour, layout and screen faults fixed passes
+      const s = replay();
+      s.clips[0].prompt = `One continuous shot: ${SEEKER_CLAUSE}, ${LAYOUT}. No text on screen.`;
+      s.screens[0].car_text = [{ car: "seeker-car", text: "Red" }];
+      expect(checkFilmSpec(s)).toEqual([]);
+      const ok = run(["--spec", writeSpec(s)]);
+      expect(ok.code).toBe(0);
+      expect(lastLine(ok.out)).toBe(PASS_LINE);
+    });
+  });
+
+  describe("the doc and the self-check (A70)", () => {
+    it("docs/film-spec.md holds each code word of A70 and reads car_text", () => {
+      const doc = readText(DOC);
+      for (const code of A70_CODES) expect(doc).toContain(`\`${code}\``);
+      expect(CODES.filter((c) => A70_CODES.includes(c))).toEqual(A70_CODES);
+      for (const word of ["`cars`", "`car_park`", "`car_text`", "`place`"]) expect(doc).toContain(word);
+    });
+
+    it("self-check: no fixed text holds a clash word, and the tail clause and the layout clause hold no colour phrase", () => {
+      const fixed = [STILL_TAIL_CLAUSE, CLIP_WORDS, ...Object.values(LOOK_CLAUSES).flatMap((c) => Object.values(c))];
+      for (const layout of LAYOUTS) {
+        fixed.push(LAYOUT_CLAUSES[layout]);
+        for (const colour of COLOUR_WORDS) {
+          for (const role of CAR_ROLES) fixed.push(carClause(role, colour, "hatchback"));
+        }
+      }
+      expect(fixed.length).toBeGreaterThan(COLOUR_WORDS.length);
+      for (const layout of LAYOUTS) {
+        for (const text of fixed) expect(layoutClashes(text, layout)).toEqual([]);
+      }
+      for (const text of [STILL_TAIL_CLAUSE, ...LAYOUTS.map((l) => LAYOUT_CLAUSES[l])]) {
+        expect(colourPhrases(text, CAR_WORDS)).toEqual([]);
+      }
     });
   });
 
