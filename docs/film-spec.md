@@ -9,9 +9,11 @@ checked before the spend.
 A70 adds the car and the bays (ask A70, on video 1: a car shown in three colours and a car park
 whose bays change shape in the ending). The prompts of video 1 named the colour of a car shot by
 shot in free words, so a paid still or clip could change the car or the bays and no check saw it.
-From A70 on, each car of the film is declared once with its colour, and a prompt has to carry
-that car's clause, has to name no other colour for a car, and has to name one bay layout only.
-The check reads the words of a prompt, not a picture.
+From A70 on, each car of the film is declared once with its colour, and a `car-park` shot requires
+a declared `car_park` layout; a prompt carries the clause of each car its shot shows, names no
+other colour in a colour phrase (see Known limits), and when `car_park` is declared carries the
+layout clause on a `car-park` shot and holds no clash word of the declared layout. The check reads
+the words of a prompt, not a picture.
 
 `still:edit` and `video:tryout` send the prompt of their OWN plan file, so a check of the spec
 alone does not reach the paid prompt. Two optional flags tie the spec to those plan files.
@@ -123,7 +125,7 @@ The still prices, the clip prices and `reserve_usd` are summed as whole micro-US
 | `car-list-missing` | a still or clip with no `cars` or a `cars` that is not a list; a `car` still with `cars: []`; a `no-car` still with a car in `cars`; the same car id twice in one shot (one line) |
 | `car-colour-clause-missing` | the prompt of a still or clip lacks the clause of a car its `cars` names |
 | `car-colour-clash` | the prompt of a still or clip holds a colour phrase whose colour is not that of a car its `cars` names |
-| `screen-colour` | a `car_text` of a screen whose `text` is not one or two words ending in the colour word of its car |
+| `screen-colour` | a `car_text` of a screen whose `text` is missing, not a string, or not one or two words ending in the colour word of its car |
 | `layout-missing` | a still or clip of `place` `car-park` and no `car_park`; a `car_park` whose `layout` is absent or outside the layouts |
 | `place-missing` | a still or clip with no `place`, or a `place` outside `car-park` and `other` |
 | `layout-clause-missing` | the prompt of a still or clip of `place` `car-park` lacks the clause of the declared layout |
@@ -211,9 +213,10 @@ make it required.
 - `car` names a cars[] id, else `ref-missing <car id>`.
 - `text` is a non-empty string of at most two words whose last word (trimmed, letter case
   ignored, `gray` as `grey`) is the last colour word of that car's `colour`. `Red`, `RED` and
-  `Dark Grey` (for a car of colour `dark grey`) pass; `Grey` for a red car, or an empty `text`,
-  refuses with `screen-colour <screen id> <car id>`.
-- A `car_text` that is not a list of such objects refuses with `spec-invalid` naming the screen.
+  `Dark Grey` (for a car of colour `dark grey`) pass; `Grey` for a red car, or a `text` that is
+  missing, not a string, empty or over two words, refuses with `screen-colour <screen id> <car id>`.
+- A `car_text` that is not a list, or holds an item whose `car` is missing or not a non-empty
+  string, refuses with `spec-invalid` naming the screen.
 
 ### Known limits
 

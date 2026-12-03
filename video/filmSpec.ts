@@ -11,8 +11,11 @@
  * Not in this check: the items of screens[] beyond id and car_text, facts[], the watermark flag,
  * the spend file that budget.ledger names. docs/film-spec.md holds the shape and the fixed texts.
  *
- * A70: a car shown in two colours and a car park with two bay layouts refuse before the spend.
- * The check reads the words of a prompt, not a picture.
+ * A70: each car is declared once with its colour, and a car-park shot requires a declared car_park
+ * layout; a prompt carries the clause of each car its shot shows, names no other colour in a colour
+ * phrase (see Known limits in docs/film-spec.md), and when car_park is declared carries the layout
+ * clause on a car-park shot and holds no clash word of the declared layout. The check reads the
+ * words of a prompt, not a picture.
  */
 
 import * as crypto from "crypto";

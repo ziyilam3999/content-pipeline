@@ -1021,6 +1021,13 @@ describe("film:spec check", () => {
       expect(own(s)).toEqual([]);
     });
 
+    it("passes screen text gray for a car of colour grey", () => {
+      const s = good();
+      s.cars.push({ id: "other-car", role: "other", colour: "grey", body: "sedan" });
+      s.screens[0].car_text = [{ car: "other-car", text: "gray" }];
+      expect(own(s)).toEqual([]);
+    });
+
     it("refuses empty screen text", () => {
       const s = good();
       s.screens[0].car_text = [{ car: "seeker-car", text: "" }];
@@ -1061,6 +1068,14 @@ describe("film:spec check", () => {
       const s = good();
       delete s.car_park;
       expect(ofCode(own(s), "layout-missing")).toEqual(["layout-missing car_park: a still or clip has place car-park"]);
+    });
+
+    it("refuses a car-park clip with no car-park still when car_park is absent", () => {
+      const s = noCarPark(good());
+      s.clips[0].place = "car-park";
+      delete s.car_park;
+      expect(s.stills.some((st: Any) => st.place === "car-park")).toBe(false);
+      expect(own(s)).toEqual(["layout-missing car_park: a still or clip has place car-park"]);
     });
 
     it("refuses layout u-shape", () => {
