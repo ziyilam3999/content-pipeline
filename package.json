@@ -67,6 +67,7 @@
     "video:tryout": "tsx tools/runwayTryout.ts",
     "runway:audio": "tsx tools/runwayAudio.ts",
     "still:edit": "tsx tools/stillEdit.ts",
+    "film:spec": "tsx tools/filmSpec.ts",
     "capture:demo": "tsx tools/captureDemo.ts",
     "capture:fable": "tsx tools/captureFable.ts",
     "capture:forge": "tsx tools/captureForge.ts",
