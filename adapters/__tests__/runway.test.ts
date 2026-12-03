@@ -11,9 +11,11 @@ import * as os from "os";
 import * as path from "path";
 
 import type { CliResult, NetCall, RunwayCaller, RunwayDeps } from "../runway";
+import type { LookLine } from "../stillLook";
 
 type RW = typeof import("../runway");
 type VG = typeof import("../videogen");
+type SL = typeof import("../stillLook");
 
 // ── no-network fence, installed before the module under test is loaded ──────────────────
 
@@ -26,6 +28,7 @@ const realFetch = globalThis.fetch;
 
 let rw: RW;
 let vg: VG;
+let sl: SL;
 
 // the Keychain lookup is faked at the module level: the builtin's execFileSync
 // property is non-configurable, so jest.mock replaces the module the adapter sees
@@ -48,6 +51,7 @@ beforeAll(() => {
   jest.isolateModules(() => {
     rw = require("../runway");
     vg = require("../videogen");
+    sl = require("../stillLook");
   });
 });
 afterAll(() => {
@@ -98,6 +102,17 @@ function mkTmp(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "a52-rw-test-"));
 }
 
+// ── A69: the look record ────────────────────────────────────────────────────────────────
+
+// One look folder for this file. writeStill writes a still AND acks its passing look record
+// there, so a live image case has the record the gate asks for; makeCtx passes it as --look
+// (o.look set to "" sends no --look, set to a folder sends that one).
+const A69_TMP = mkTmp();
+const LOOK_DIR = path.join(A69_TMP, "look");
+fs.mkdirSync(LOOK_DIR);
+const YES_ANSWERS = path.join(A69_TMP, "yes-answers.json");
+fs.writeFileSync(YES_ANSWERS, JSON.stringify({ S1: "yes", S2: "yes", S3: "yes", S4: "yes", S5: "yes", S6: "yes" }));
+
 interface ArgsOpts {
   plan?: string;
   out?: string;
@@ -106,6 +121,7 @@ interface ArgsOpts {
   clip?: string;
   still?: string;
   timeout?: string;
+  look?: string;
   extra?: string[];
   drop?: string[];
 }
@@ -129,6 +145,7 @@ function makeCtx(planFile = PLAN_FILE): Ctx {
       "--ledger", o.ledger ?? ledger,
       "--ceiling-usd", o.ceiling ?? "25",
     ];
+    if (o.look !== "") full.push("--look", o.look ?? LOOK_DIR);
     if (o.clip) full.push("--clip", o.clip);
     if (o.still) full.push("--still", o.still);
     if (o.timeout) full.push("--timeout-seconds", o.timeout);
@@ -147,10 +164,21 @@ function makeCtx(planFile = PLAN_FILE): Ctx {
   return { tmp, out, ledger, args };
 }
 
+const isImage = (b: Buffer): boolean =>
+  (b.length >= 4 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) ||
+  (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff);
+
+/** Write a still; when it is an image, its passing look record lands in LOOK_DIR too. */
 function writeStill(dir: string, name = "still.png", bytes = PNG_BYTES): string {
   const p = path.join(dir, name);
   fs.writeFileSync(p, bytes);
+  if (isImage(bytes)) expect(sl.ackLook(sl.parseAckArgs(ackArgs(p))).code).toBe(0);
   return p;
+}
+
+/** The ack of one still into LOOK_DIR, answered yes on S1 to S6 by a made-up person. */
+function ackArgs(still: string, out = LOOK_DIR): string[] {
+  return ["ack", "--still", still, "--scene", "car", "--answers", YES_ANSWERS, "--by", "made-up-looker-a69", "--out", out];
 }
 
 function readBytes(p: string): Buffer | null {
@@ -2140,6 +2168,7 @@ describe("a52e last-still: live body and attempt line", () => {
     audio: false,
     prompt_sha256: sha(Buffer.from(promptOf(), "utf8")),
     image_sha256: sha(LF_PNG_A),
+    look_version: sl.LOOK_CHECKLIST_VERSION, // A69: the version of the record that let the still through
   });
 
   for (const order of ["still-first", "last-first"]) {
@@ -2284,4 +2313,349 @@ describe("a52e last-still: a bad last still", () => {
       await refuseBoth(PLAN_B_FILE, LF_CLIP, ["--still", a, "--last-still", bad], c.code, `last still image ${bad}`);
     });
   }
+});
+
+// ── (A69) the look gate: a paid clip from a still needs the still's passing look record ──
+
+describe("a69 look gate", () => {
+  const PIC = "ai-4-veo-pic"; // image_to_video, estimate 0.60
+  const FIRST = Buffer.concat([PNG_BYTES, Buffer.from("a69-first-still")]);
+  const LAST = Buffer.concat([PNG_BYTES, Buffer.from("a69-last-still")]);
+  const JPEG_A69 = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.from("a69-made-up-jpeg")]);
+  const YES_ALL = { S1: "yes", S2: "yes", S3: "yes", S4: "yes", S5: "yes", S6: "yes" };
+
+  /** A still with NO look record (written plain, not through writeStill). */
+  function plainStill(dir: string, name: string, bytes: Buffer): string {
+    const p = path.join(dir, name);
+    fs.writeFileSync(p, bytes);
+    return p;
+  }
+
+  /** A look record written by hand, with the given keys in place of the passing ones. */
+  function handRecord(dir: string, s: string, over: Record<string, unknown> = {}): string {
+    const file = path.join(dir, `${s}.look.json`);
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        schema: "still-look/1",
+        still_sha256: s,
+        checklist_version: sl.LOOK_CHECKLIST_VERSION,
+        scene: "car",
+        answers: YES_ALL,
+        waived: [],
+        by: "made-up-looker",
+        time: "2026-12-03T00:00:00.000Z",
+        ...over,
+      }),
+    );
+    return file;
+  }
+
+  interface RunOpts {
+    look?: string; // "" sends no --look; a folder sends that one; unset sends LOOK_DIR
+    lastStill?: string;
+    planFile?: string;
+    clip?: string;
+  }
+
+  interface Live {
+    ctx: Ctx;
+    before: Buffer;
+    fake: FakeCaller;
+    keyReader: jest.Mock<string, []>;
+    r: CliResult;
+  }
+
+  /** A live run on a spend record that already holds one line. */
+  async function live(stillPath: string, o: RunOpts = {}): Promise<Live> {
+    const ctx = makeCtx(o.planFile);
+    writeLedger(ctx.ledger, [{ kind: "attempt", service: "gemini-omni", cost_usd: 1 }]);
+    const before = readBytes(ctx.ledger) as Buffer; // the line just written
+    const fake = new FakeCaller();
+    const keyReader = jest.fn(() => KEY);
+    const extra = ["--live"];
+    if (o.lastStill) extra.push("--last-still", o.lastStill);
+    const r = await run(ctx.args({ clip: o.clip ?? PIC, still: stillPath, look: o.look, extra }), fake, keyReader);
+    return { ctx, before, fake, keyReader, r };
+  }
+
+  /** The dry run, with the same options. */
+  async function dry(o: RunOpts = {}, stillPath?: string): Promise<Live> {
+    const ctx = makeCtx(o.planFile);
+    const fake = new FakeCaller();
+    const keyReader = jest.fn(() => KEY);
+    const opts: ArgsOpts = { clip: o.clip ?? PIC, look: o.look };
+    if (stillPath) opts.still = stillPath;
+    if (o.lastStill) opts.extra = ["--last-still", o.lastStill];
+    const r = await run(ctx.args(opts), fake, keyReader);
+    return { ctx, before: Buffer.alloc(0), fake, keyReader, r };
+  }
+
+  /** The refusal of the gate: exit 2, one stderr line starting with the code and naming the
+   *  sha; no key read, no lock, no call, the spend record as it was, nothing in --out. */
+  async function expectLookRefusal(h: Live, code: string, shaOf: string): Promise<void> {
+    expect(h.r.code).toBe(2);
+    expect(h.r.out).toBe("");
+    expect(h.r.err.startsWith(`${code} `)).toBe(true);
+    expect(h.r.err.trim().split("\n").length).toBe(1);
+    expect(h.r.err).toContain(shaOf);
+    expect(h.keyReader).toHaveBeenCalledTimes(0);
+    expect(h.fake.calls.length).toBe(0);
+    expect(readBytes(h.ctx.ledger)).toEqual(h.before);
+    expect(fs.existsSync(`${h.ctx.ledger}.lock`)).toBe(false);
+    expect(fs.readdirSync(h.ctx.out).length).toBe(0);
+  }
+
+  const lookLines = (out: string): string[] => out.split("\n").filter((l) => l.startsWith("runway: look "));
+
+  // ── (3) the refusal before a paid clip ────────────────────────────────────────────────
+
+  it("3 no --look: still-not-looked names the still's sha256; 0 key reads, no lock, the spend record as it was, 0 calls", async () => {
+    const still = plainStill(mkTmp(), "first.png", FIRST);
+    const h = await live(still, { look: "" });
+    await expectLookRefusal(h, "still-not-looked", sha(FIRST));
+  });
+
+  it("3 an empty look folder refuses the same way", async () => {
+    const still = plainStill(mkTmp(), "first.png", FIRST);
+    const h = await live(still, { look: mkTmp() });
+    await expectLookRefusal(h, "still-not-looked", sha(FIRST));
+  });
+
+  it("3 a hand record with a no in its answers refuses", async () => {
+    const still = plainStill(mkTmp(), "first.png", FIRST);
+    const look = mkTmp();
+    handRecord(look, sha(FIRST), { answers: { ...YES_ALL, S4: "no" } });
+    const h = await live(still, { look });
+    await expectLookRefusal(h, "still-not-looked", sha(FIRST));
+  });
+
+  it("3 a hand record with a bare waived refuses", async () => {
+    const still = plainStill(mkTmp(), "first.png", FIRST);
+    const look = mkTmp();
+    handRecord(look, sha(FIRST), { answers: { ...YES_ALL, S4: "waived" } });
+    const h = await live(still, { look });
+    await expectLookRefusal(h, "still-not-looked", sha(FIRST));
+  });
+
+  it("3 a hand record whose waived entry holds no reason refuses", async () => {
+    const still = plainStill(mkTmp(), "first.png", FIRST);
+    const look = mkTmp();
+    handRecord(look, sha(FIRST), { answers: { ...YES_ALL, S4: "waived" }, waived: [{ line: "S4", by: "made-up-looker" }] });
+    const h = await live(still, { look });
+    await expectLookRefusal(h, "still-not-looked", sha(FIRST));
+  });
+
+  it("3 a JPEG still is covered: unlooked it refuses naming its sha256; with its record the call goes out", async () => {
+    const dir = mkTmp();
+    const still = plainStill(dir, "first.jpg", JPEG_A69);
+    const h = await live(still, { look: "" });
+    await expectLookRefusal(h, "still-not-looked", sha(JPEG_A69));
+    expect(sl.ackLook(sl.parseAckArgs(ackArgs(still))).code).toBe(0);
+    const ok = await live(still);
+    expect(ok.r.code).toBe(0);
+    expect(ok.fake.createCount).toBe(1);
+  });
+
+  it("3 a look folder that does not exist refuses the same way", async () => {
+    const still = plainStill(mkTmp(), "first.png", FIRST);
+    const h = await live(still, { look: path.join(mkTmp(), "no-such-look-folder") });
+    await expectLookRefusal(h, "still-not-looked", sha(FIRST));
+  });
+
+  // ── (4) the gate is not a wall ────────────────────────────────────────────────────────
+
+  it("4 a passing record lets the call through: 1 create call, one attempt line", async () => {
+    const still = writeStill(mkTmp(), "first.png", FIRST);
+    const h = await live(still);
+    expect(h.r.code).toBe(0);
+    expect(h.keyReader).toHaveBeenCalledTimes(1);
+    expect(h.fake.createCount).toBe(1);
+    const attempts = ledgerLines(h.ctx.ledger).filter((l) => l.kind === "attempt" && l.service === "runway");
+    expect(attempts.length).toBe(1); // one runway attempt line; the gemini-omni line was there before
+  });
+
+  it("4 a record with a written waiver passes the gate too", async () => {
+    const dir = mkTmp();
+    const still = plainStill(dir, "first.png", FIRST);
+    const answers = path.join(dir, "waived.json");
+    fs.writeFileSync(answers, JSON.stringify({ ...YES_ALL, S4: "waived" }));
+    const ack = ["ack", "--still", still, "--scene", "car", "--answers", answers, "--by", "made-up-looker-a69", "--out", LOOK_DIR];
+    expect(sl.ackLook(sl.parseAckArgs([...ack, "--waive", "S4", "--reason", "made-up reason: the badge is kept by choice"])).code).toBe(0);
+    const h = await live(still);
+    expect(h.r.code).toBe(0);
+    expect(h.fake.createCount).toBe(1);
+  });
+
+  it("4 a text_to_video clip with --live and no --look sends 1 call", async () => {
+    const ctx = makeCtx();
+    const fake = new FakeCaller();
+    const r = await run(ctx.args({ clip: "ai-1-kling3-pic", look: "", extra: ["--live"] }), fake);
+    expect(r.code).toBe(0);
+    expect(fake.createCount).toBe(1);
+    expect(ledgerLines(ctx.ledger).filter((l) => l.kind === "attempt").length).toBe(1);
+  });
+
+  /** The one runway attempt line of a run (the spend record may hold lines from before). */
+  function runwayAttemptLine(ledger: string): Record<string, unknown> {
+    const lines = ledgerLines(ledger).filter((l) => l.kind === "attempt" && l.service === "runway");
+    expect(lines.length).toBe(1);
+    return lines[0];
+  }
+
+  // ── (5) the record is tied to the bytes ──────────────────────────────────────────────
+  it("5 a record made for one still does not pass another: one byte of the still changed refuses still-not-looked", async () => {
+    writeStill(mkTmp(), "first.png", FIRST); // the record is of FIRST
+    const changed = Buffer.from(FIRST);
+    changed[changed.length - 1] ^= 1;
+    expect(isImage(changed)).toBe(true);
+    const still = plainStill(mkTmp(), "changed.png", changed);
+    const h = await live(still);
+    await expectLookRefusal(h, "still-not-looked", sha(changed));
+    expect(sha(changed)).not.toBe(sha(FIRST));
+    // renaming FIRST's record file to the changed still's sha256 still refuses on content still_sha256
+    const look = mkTmp();
+    fs.copyFileSync(path.join(LOOK_DIR, `${sha(FIRST)}.look.json`), path.join(look, `${sha(changed)}.look.json`));
+    await expectLookRefusal(await live(still, { look }), "still-not-looked", sha(changed));
+  });
+
+  // ── (6) the last frame ───────────────────────────────────────────────────────────────
+
+  const lastOpts: RunOpts = { planFile: PLAN_B_FILE, clip: LF_CLIP }; // kling_4 takes a last frame
+
+  it("6 a looked first still plus an unlooked last still refuses, naming the last still's sha256", async () => {
+    const look = mkTmp(); // a look folder of this case alone
+    const dir = mkTmp();
+    const first = plainStill(dir, "first.png", FIRST);
+    const last = plainStill(dir, "last.png", LAST);
+    expect(sl.ackLook(sl.parseAckArgs(ackArgs(first, look))).code).toBe(0);
+    const h = await live(first, { ...lastOpts, lastStill: last, look });
+    await expectLookRefusal(h, "still-not-looked", sha(LAST));
+    expect(h.r.err).not.toContain(sha(FIRST)); // it names the last still, not the first
+  });
+
+  it("6 with a record for both stills the call goes out (1 call)", async () => {
+    const dir = mkTmp();
+    const first = writeStill(dir, "first.png", FIRST);
+    const last = writeStill(dir, "last.png", LAST);
+    const h = await live(first, { ...lastOpts, lastStill: last });
+    expect(h.r.code).toBe(0);
+    expect(h.fake.createCount).toBe(1);
+    const sent = runwayAttemptLine(h.ctx.ledger).sent as Record<string, unknown>;
+    expect(sent.last_image_sha256).toBe(sha(LAST));
+    expect(sent.look_version).toBe(sl.LOOK_CHECKLIST_VERSION);
+  });
+
+  // ── (8) the checklist version ────────────────────────────────────────────────────────
+
+  it("8 a record of another checklist version refuses look-stale: 0 calls, 0 key reads, the spend record as it was", async () => {
+    const still = plainStill(mkTmp(), "first.png", FIRST);
+    const look = mkTmp();
+    handRecord(look, sha(FIRST), { checklist_version: "000000000000" });
+    const h = await live(still, { look });
+    await expectLookRefusal(h, "look-stale", sha(FIRST));
+    expect(h.r.err).toContain("000000000000");
+  });
+
+  it("8 one word of one line changed gives another version, and a record made under the old lines then refuses look-stale", async () => {
+    const changed: readonly LookLine[] = sl.LOOK_LINES.map((l, i) => (i === 0 ? { ...l, text: l.text.replace("right", "left") } : l));
+    const other = sl.checklistVersion(changed);
+    expect(changed[0].text).not.toBe(sl.LOOK_LINES[0].text);
+    expect(other).not.toBe(sl.LOOK_CHECKLIST_VERSION);
+    expect(other).toMatch(/^[0-9a-f]{12}$/);
+    const still = writeStill(mkTmp(), "first.png", FIRST); // acked under the lines of the code
+    const ctx = makeCtx();
+    writeLedger(ctx.ledger, [{ kind: "attempt", service: "gemini-omni", cost_usd: 1 }]);
+    const before = readBytes(ctx.ledger);
+    const fake = new FakeCaller();
+    const keyReader = jest.fn(() => KEY);
+    const r = await rw.runRunwayTryout(ctx.args({ clip: PIC, still, extra: ["--live"] }), {
+      caller: fake,
+      keyReader,
+      pollIntervalMs: 1,
+      lookLines: changed, // the code now holds the changed lines
+    });
+    expect(r.code).toBe(2);
+    expect(r.err.startsWith("look-stale ")).toBe(true);
+    expect(r.err.trim().split("\n").length).toBe(1);
+    expect(r.err).toContain(sha(FIRST));
+    expect(keyReader).toHaveBeenCalledTimes(0);
+    expect(fake.calls.length).toBe(0);
+    expect(readBytes(ctx.ledger)).toEqual(before);
+    expect(fs.existsSync(`${ctx.ledger}.lock`)).toBe(false);
+  });
+
+  // ── (10) the dry-run line ────────────────────────────────────────────────────────────
+
+  async function expectDry(h: Live, lines: string[]): Promise<void> {
+    expect(h.r.code).toBe(0);
+    expect(h.r.err).toBe("");
+    expect(lookLines(h.r.out)).toEqual(lines);
+    expect(h.keyReader).not.toHaveBeenCalled(); // the dry run reads no key
+    expect(h.fake.calls.length).toBe(0);
+    expect(readBytes(h.ctx.ledger)).toBeNull(); // and writes nothing
+    expect(fs.readdirSync(h.ctx.out).length).toBe(0);
+    expect(fs.existsSync(`${h.ctx.ledger}.lock`)).toBe(false);
+  }
+
+  it("10 dry run: ok", async () => {
+    const still = writeStill(mkTmp(), "first.png", FIRST);
+    await expectDry(await dry({}, still), [`runway: look still-sha256=${sha(FIRST)} ok`]);
+  });
+
+  it("10 dry run: missing (no --look)", async () => {
+    const still = plainStill(mkTmp(), "first.png", FIRST);
+    await expectDry(await dry({ look: "" }, still), [`runway: look still-sha256=${sha(FIRST)} missing`]);
+  });
+
+  it("10 dry run: a record that does not pass on content prints missing, not ok", async () => {
+    const still = plainStill(mkTmp(), "first.png", FIRST);
+    const look = mkTmp();
+    handRecord(look, sha(FIRST), { answers: { ...YES_ALL, S4: "no" } });
+    await expectDry(await dry({ look }, still), [`runway: look still-sha256=${sha(FIRST)} missing`]);
+  });
+
+  it("10 dry run: stale", async () => {
+    const still = plainStill(mkTmp(), "first.png", FIRST);
+    const look = mkTmp();
+    handRecord(look, sha(FIRST), { checklist_version: "000000000000" });
+    await expectDry(await dry({ look }, still), [`runway: look still-sha256=${sha(FIRST)} stale`]);
+  });
+
+  it("10 dry run with no --still prints no look line", async () => {
+    await expectDry(await dry({ clip: "ai-1-kling3-pic", look: "" }), []);
+    await expectDry(await dry({ clip: "ai-1-kling3-pic" }), []);
+  });
+
+  it("10 dry run with --last-still prints one line per still", async () => {
+    // a look folder of this case alone: an earlier case may have acked LAST into LOOK_DIR
+    const look = mkTmp();
+    const dir = mkTmp();
+    const still = plainStill(dir, "first.png", FIRST);
+    const last = plainStill(dir, "last.png", LAST);
+    expect(sl.ackLook(sl.parseAckArgs(ackArgs(still, look))).code).toBe(0);
+    await expectDry(await dry({ ...lastOpts, lastStill: last, look }, still), [
+      `runway: look still-sha256=${sha(FIRST)} ok`,
+      `runway: look last-still-sha256=${sha(LAST)} missing`,
+    ]);
+  });
+
+  // ── (11) the spend line shows the look ───────────────────────────────────────────────
+
+  it("11 the attempt line of a paid call from a still holds sent.look_version beside sent.image_sha256; a text_to_video line holds no such key", async () => {
+    const still = writeStill(mkTmp(), "first.png", FIRST);
+    const h = await live(still);
+    expect(h.r.code).toBe(0);
+    const sent = runwayAttemptLine(h.ctx.ledger).sent as Record<string, unknown>;
+    expect(sent.image_sha256).toBe(sha(FIRST));
+    expect(sent.look_version).toBe(sl.LOOK_CHECKLIST_VERSION);
+    const keys = Object.keys(sent);
+    expect(keys.indexOf("look_version")).toBe(keys.indexOf("image_sha256") + 1);
+    const ctx = makeCtx();
+    const r = await run(ctx.args({ clip: "ai-1-kling3-pic", extra: ["--live"] }), new FakeCaller());
+    expect(r.code).toBe(0);
+    const textSent = runwayAttemptLine(ctx.ledger).sent as Record<string, unknown>;
+    expect(textSent.image_sha256).toBeNull();
+    expect(textSent).not.toHaveProperty("look_version");
+  });
 });
