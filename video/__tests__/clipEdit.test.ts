@@ -12,6 +12,8 @@ import * as path from "path";
 
 import { buildGraph, buildManifest, filterNames, pixelShape, runCli, validateSpec, zoomAt, type ClipEditSpec } from "../clipEdit";
 import { runCli as runIntakeCli } from "../clipIntake";
+import * as clipLook from "../clipLook";
+import { CLIP_LINES, checklistVersion } from "../clipLook";
 import {
   AI_ATTEMPT,
   OTHER_ATTEMPT,
@@ -20,6 +22,7 @@ import {
   aiMixedSpec,
   fixtureSpec,
   makeAiMixedFixture,
+  makeAiPaperFixture,
   makeEditFixture,
   makeMixedFixture,
   makeSecondTake,
@@ -28,19 +31,23 @@ import {
   mixedSpec,
   openChecklist,
   outcomeLine,
+  passingClipLook,
   readyChecklist,
   twoAiSpec,
   twoTakeSpec,
   writeChecklist,
+  writeClipLook,
   writeLines,
   writeTakeFiles,
   zoomSpec,
   type AiFixture,
   type EditFixture,
+  type PaperFixture,
   type SpecFixture,
   type TestChecklist,
 } from "../clipEditFixture";
 import { hasSystemFfmpeg, resolveSystemFfmpeg } from "../contactSheet";
+import * as contactSheet from "../contactSheet";
 
 jest.setTimeout(120000);
 
@@ -88,7 +95,14 @@ function ffTest(name: string, fn: () => void): void {
   else test(name, fn);
 }
 
-function apply(f: EditFixture, extra: string[] = [], over: Partial<Record<string, string>> = {}) {
+function apply(
+  f: EditFixture,
+  extra: string[] = [],
+  over: Partial<Record<string, string | null>> = {},
+) {
+  // an ai-mixed fixture names its look folder (it holds a passing record of the AI clip), unless
+  // the case names its own folder (look) or none (look null)
+  const look = over.look !== undefined ? over.look : "lookDir" in f ? (f.lookDir as string) : undefined;
   return runCli([
     "apply",
     "--spec",
@@ -99,6 +113,7 @@ function apply(f: EditFixture, extra: string[] = [], over: Partial<Record<string
     over.intake ?? f.intakeDir,
     "--out",
     over.out ?? f.outDir,
+    ...(look ? ["--clip-look", look] : []),
     ...extra,
   ]);
 }
@@ -1368,5 +1383,216 @@ describe("clip:edit", () => {
     expect(unreadable.out).toBe("");
     expect(unreadable.err).toBe("spend-unreadable: torn.jsonl has no final newline\n");
     expect(fs.readdirSync(missingOut)).toEqual([]);
+  });
+
+  // ── the clip look of an ai-clip source (A70) ──────────────────────────────────────────────
+
+  /** A fixture with no video (makeAiPaperFixture): the gate comes before any probe or ffmpeg call. */
+  function paper(): PaperFixture {
+    const f = makeAiPaperFixture();
+    fixtures.push(f);
+    return f;
+  }
+  /** The sha256 of each file under a folder, by walking name; a folder is "dir". */
+  function tree(dir: string): Record<string, string> {
+    const res: Record<string, string> = {};
+    const walk = (d: string, pre: string): void => {
+      for (const n of fs.readdirSync(d).sort()) {
+        const p = path.join(d, n);
+        if (fs.statSync(p).isDirectory()) {
+          res[`${pre}${n}/`] = "dir";
+          walk(p, `${pre}${n}/`);
+        } else res[`${pre}${n}`] = sha(p);
+      }
+    };
+    walk(dir, "");
+    return res;
+  }
+  /** Run `fn` with the system ffmpeg reported missing (hasSystemFfmpeg of video/contactSheet.ts); the export is restored after. */
+  function withoutFfmpeg<T>(fn: () => T): T {
+    const spy = jest.spyOn(contactSheet, "hasSystemFfmpeg").mockReturnValue(false);
+    try {
+      return fn();
+    } finally {
+      spy.mockRestore();
+    }
+  }
+  /** The paper fixture with a sentinel file in --out and a made-up spend record that fits its AI clip. */
+  function gate(): { f: PaperFixture; before: Record<string, string>; spend: string } {
+    const f = paper();
+    fs.writeFileSync(path.join(f.outDir, "sentinel.txt"), "made-up: the out folder as it was\n");
+    return { f, before: tree(f.outDir), spend: writeLines(f.spendDir, "record.jsonl", [outcomeLine(f.aiSha256)]) };
+  }
+  /** apply of a paper fixture with no system ffmpeg: a run that passes the gate goes on to its ffmpeg-missing. */
+  const applyPaper = (f: PaperFixture, spend: string[], over: Partial<Record<string, string | null>> = {}, extra: string[] = []) =>
+    withoutFfmpeg(() => apply(f, [...spendArgs(spend), ...extra], over));
+  /** The refusal of the clip look gate: exit 2, the one stderr line of the code naming the source and its sha256, --out as it was. */
+  function expectLookRefused(
+    r: { code: number; out: string; err: string },
+    f: PaperFixture,
+    before: Record<string, string>,
+    code: string,
+    id: string,
+    sha256: string,
+  ): void {
+    expect(r.code).toBe(2);
+    expect(r.out).toBe("");
+    const lines = r.err.split("\n").filter((l) => l !== "");
+    expect(lines).toHaveLength(1);
+    expect(lines[0].startsWith(`${code}: source ${id} sha256=${sha256}`)).toBe(true);
+    expect(tree(f.outDir)).toEqual(before);
+  }
+  const NO_REASON = { line: "C4", by: "made-up looker", reason: "" };
+
+  test("(36a) A70 no --clip-look: apply exits 2 with clip-not-looked naming the source and its sha256, --out as it was, also with no system ffmpeg (the gate is before the ffmpeg check)", () => {
+    const { f, before, spend } = gate();
+    expectLookRefused(applyPaper(f, [spend], { look: null }), f, before, "clip-not-looked", "ai", f.aiSha256);
+  });
+
+  test("(36b) A70 a --clip-look folder that does not exist: clip-not-looked naming the source and its sha256, --out as it was", () => {
+    const { f, before, spend } = gate();
+    expectLookRefused(applyPaper(f, [spend], { look: path.join(f.root, "gone-look") }), f, before, "clip-not-looked", "ai", f.aiSha256);
+  });
+
+  test("(36c) A70 a --clip-look folder with no passing record for the source's sha256: clip-not-looked naming the source and its sha256, --out as it was", () => {
+    const { f, before, spend } = gate();
+    expect(fs.readdirSync(f.lookDir)).toEqual([]);
+    expectLookRefused(applyPaper(f, [spend], { look: f.lookDir }), f, before, "clip-not-looked", "ai", f.aiSha256);
+  });
+
+  test("(36d) A70 a source that --only leaves unused is still asked: clip-not-looked names it", () => {
+    const { f, before, spend } = gate();
+    const two = clone(f.spec);
+    const takeOnly = clone(f.spec).videos[0];
+    takeOnly.slug = "take-only";
+    takeOnly.beats = [takeOnly.beats[0]];
+    two.videos.push(takeOnly);
+    expect(validateSpec(two)).toEqual([]);
+    const spec = writeSpec(f, "two.json", two);
+    expectLookRefused(applyPaper(f, [spend], { spec, look: null }, ["--only", "take-only"]), f, before, "clip-not-looked", "ai", f.aiSha256);
+  });
+
+  /** The paper fixture with a second ai-clip source, ai2, of its own file (other bytes, so another sha256) after the first. */
+  function secondAi(f: PaperFixture): { spec: string; ai2: string; spend: string } {
+    const text = "made-up bytes of a second AI clip, not a video";
+    fs.writeFileSync(path.join(f.clipsDir, "ai2.mp4"), text);
+    const ai2 = crypto.createHash("sha256").update(text).digest("hex");
+    const two = clone(f.spec);
+    two.sources.push({ ...two.sources[1], id: "ai2", file: "ai2.mp4", sha256: ai2, attempt_id: OTHER_ATTEMPT });
+    expect(validateSpec(two)).toEqual([]);
+    return { spec: writeSpec(f, "two-ai.json", two), ai2, spend: writeLines(f.spendDir, "two-ai.jsonl", [outcomeLine(f.aiSha256), outcomeLine(ai2, { attempt_id: OTHER_ATTEMPT })]) };
+  }
+
+  test("(36e) A70 two ai-clip sources, a stale record on the second and none on the first: clip-look-stale naming the second", () => {
+    const { f, before } = gate();
+    const { spec, ai2, spend } = secondAi(f);
+    writeClipLook(f.lookDir, ai2, { checklist_version: "000000000000" });
+    expectLookRefused(applyPaper(f, [spend], { spec, look: f.lookDir }), f, before, "clip-look-stale", "ai2", ai2);
+  });
+
+  test("(36f) A70 a spend fault and a missing look on one source give the spend code; with two ai-clip sources the first source's spend fault comes before the second's missing look", () => {
+    const { f, before } = gate();
+    const other = writeLines(f.spendDir, "other.jsonl", [outcomeLine(f.aiSha256, { attempt_id: OTHER_ATTEMPT })]);
+    const r = applyPaper(f, [other], { look: null });
+    expect(r.code).toBe(2);
+    expect(r.out).toBe("");
+    expect(r.err).toBe("not-in-spend: source ai has no outcome line of status ok for its attempt_id in --spend\n");
+    expect(tree(f.outDir)).toEqual(before);
+    const { spec } = secondAi(f);
+    const onlyFirst = writeLines(f.spendDir, "only-ai.jsonl", [outcomeLine(f.aiSha256)]);
+    const r2 = applyPaper(f, [onlyFirst], { spec, look: f.lookDir }); // ai2 has its spend line in no file and no look record
+    expect(r2.code).toBe(2);
+    expect(r2.out).toBe("");
+    expect(r2.err).toBe("not-in-spend: source ai2 has no outcome line of status ok for its attempt_id in --spend\n");
+    expect(tree(f.outDir)).toEqual(before);
+  });
+
+  test("(36g) A70 a record for another sha256 does not pass: clip-not-looked for the source", () => {
+    const { f, before, spend } = gate();
+    writeClipLook(f.lookDir, WRONG_SHA);
+    expectLookRefused(applyPaper(f, [spend], { look: f.lookDir }), f, before, "clip-not-looked", "ai", f.aiSha256);
+  });
+
+  test("(36h) A70 a hand-written record with a no: clip-not-looked for the source", () => {
+    const { f, before, spend } = gate();
+    writeClipLook(f.lookDir, f.aiSha256, { answers: { C1: "no", C2: "yes", C4: "yes", C5: "yes" } });
+    expectLookRefused(applyPaper(f, [spend], { look: f.lookDir }), f, before, "clip-not-looked", "ai", f.aiSha256);
+  });
+
+  test("(36i) A70 a hand-written record whose frame times break the rule (2 frames): clip-not-looked for the source", () => {
+    const { f, before, spend } = gate();
+    writeClipLook(f.lookDir, f.aiSha256, { frame_times: [0, 3.958333], frame_sha256: ["ab".repeat(32), "cd".repeat(32)] });
+    expectLookRefused(applyPaper(f, [spend], { look: f.lookDir }), f, before, "clip-not-looked", "ai", f.aiSha256);
+  });
+
+  test("(36j) A70 a record whose waived entry has no reason: clip-not-looked for the source; with a reason and a by name it passes the gate", () => {
+    const { f, before, spend } = gate();
+    writeClipLook(f.lookDir, f.aiSha256, { answers: { C1: "yes", C2: "yes", C4: "waived", C5: "yes" }, waived: [NO_REASON] });
+    expectLookRefused(applyPaper(f, [spend], { look: f.lookDir }), f, before, "clip-not-looked", "ai", f.aiSha256);
+    writeClipLook(f.lookDir, f.aiSha256, { answers: { C1: "yes", C2: "yes", C4: "waived", C5: "yes" }, waived: [{ ...NO_REASON, reason: "made-up text on screen" }] });
+    const pass = applyPaper(f, [spend], { look: f.lookDir });
+    expect(pass.err.startsWith("ffmpeg-missing:")).toBe(true); // past the gate, stopped by the missing ffmpeg
+    expect(pass.err).not.toContain("clip-not-looked");
+  });
+
+  test("(36k) A70 a record made under the old lines (one word of one line changed) refuses clip-look-stale for the source", () => {
+    const { f, before, spend } = gate();
+    const oldLines = CLIP_LINES.map((l, i) => (i === 2 ? { ...l, text: l.text.replace("badge", "emblem") } : l));
+    const oldVersion = checklistVersion(oldLines);
+    expect(oldVersion).not.toBe(passingClipLook(f.aiSha256).checklist_version);
+    writeClipLook(f.lookDir, f.aiSha256, { checklist_version: oldVersion });
+    expectLookRefused(applyPaper(f, [spend], { look: f.lookDir }), f, before, "clip-look-stale", "ai", f.aiSha256);
+  });
+
+  test("(37) A70 the gate is not a wall: a spec with recorded-clip sources only needs no --clip-look, also when the folder named does not exist", () => {
+    const f = paper();
+    const takeOnly = clone(f.spec);
+    takeOnly.sources = [takeOnly.sources[0]];
+    takeOnly.videos[0].beats = [takeOnly.videos[0].beats[0]];
+    takeOnly.videos[0].slug = "take-only";
+    const spec = writeSpec(f, "take-only.json", takeOnly);
+    expect(validateSpec(takeOnly)).toEqual([]);
+    for (const look of [null, path.join(f.root, "gone-look")]) {
+      const r = applyPaper(f, [], { spec, look });
+      expect(r.code).toBe(2);
+      expect(r.err.startsWith("ffmpeg-missing:")).toBe(true);
+      expect(r.err).not.toContain("clip-not-looked");
+      expect(r.err).not.toContain("clip-look-stale");
+    }
+  });
+
+  test("(38) A70 apply calls checkClipLook once per ai-clip source, in spec order, and not for a recorded take", () => {
+    const { f } = gate();
+    const { spec, ai2, spend } = secondAi(f);
+    writeClipLook(f.lookDir, f.aiSha256);
+    writeClipLook(f.lookDir, ai2);
+    const spy = jest.spyOn(clipLook, "checkClipLook");
+    try {
+      applyPaper(f, [spend], { spec, look: f.lookDir });
+      expect(spy.mock.calls).toEqual([
+        [f.lookDir, f.aiSha256],
+        [f.lookDir, ai2],
+      ]);
+      spy.mockClear();
+      applyPaper(f, [spend], { look: f.lookDir });
+      expect(spy.mock.calls).toEqual([[f.lookDir, f.aiSha256]]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  ffTest("(39) A70 a passing record for each ai-clip source: the apply writes the cut as today; two sources with one sha256 are held to the one record", () => {
+    const f = aiMixed();
+    expect(fs.readdirSync(f.lookDir)).toEqual([`${f.aiSha256}.cliplook.json`]);
+    const two = twoAiSpec(f.sha256, f.aiSha256);
+    expect(validateSpec(two)).toEqual([]);
+    const spec = writeSpec(f, "two-ai.json", two);
+    const right = writeLines(f.spendDir, "right.jsonl", [outcomeLine(f.aiSha256), outcomeLine(f.aiSha256, { attempt_id: OTHER_ATTEMPT })]);
+    const r = apply(f, spendArgs([right]), { spec }); // --clip-look names the look folder of the fixture
+    expect(r.err).toBe("");
+    expect(r.code).toBe(0);
+    expect(r.out).toBe("clip-edit: wrote ai-mixed frames=90 sec=3\n");
+    expect(fs.existsSync(path.join(f.outDir, "ai-mixed.mp4"))).toBe(true);
+    expect(fs.readdirSync(f.lookDir)).toEqual([`${f.aiSha256}.cliplook.json`]); // the gate only reads
   });
 });

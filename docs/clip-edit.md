@@ -2,10 +2,12 @@
 
 Two verbs, both reading one spec file (schema `clip-edit/1`) and the source clips:
 
-    npm run clip:edit -- apply --spec <file> --clips <dir> --intake <dir> --out <dir> [--spend <file>]... [--only <slug>]
-    npm run clip:edit -- check --spec <file> --clips <dir> --out <dir> [--spend <file>]... [--only <slug>]
+    npm run clip:edit -- apply --spec <file> --clips <dir> --intake <dir> --out <dir> [--spend <file>]... [--clip-look <dir>] [--only <slug>]
+    npm run clip:edit -- check --spec <file> --clips <dir> --out <dir> [--spend <file>]... [--clip-look <dir>] [--only <slug>]
 
 `apply` writes `<slug>.mp4`, `<slug>.edit.json` and a contact sheet under `review/` in `--out`.
+An `ai-clip` source needs the spend record (`--spend`) and the clip look (`--clip-look`, the
+section of A70 below) before it enters the cut.
 It needs `--clips` and `--out` to be outside any git work tree. `check` reads the mp4 from
 outside, writes nothing, and prints one `PASS` or `FAIL` line per part; on an mp4 whose size
 differs from the spec's output size, the `shape` line is the one part line printed for that
@@ -108,6 +110,42 @@ attempt id, the rule reads the lines of status `ok`. Each is exit 2 with one lin
 `--out`, in `check` no part line is printed. A `recorded-clip` source still needs its intake
 record (`not-in-intake`).
 
+Right after the spend codes comes the clip look of the same sources, in `apply` before the ffmpeg
+check (`ffmpeg-missing`) and in `check` before `output-missing`:
+
+- `clip-look-stale: source <id> sha256=<sha>: ...` — the clip look record of the source holds
+  another checklist version. It is given for the first source in spec order with a stale record.
+- `clip-not-looked: source <id> sha256=<sha>: ...` — no passing clip look record for the sha256
+  of the source: no `--clip-look`, a folder with no record file, a record of another schema or
+  clip, or one that fails on content. It is given when no source is stale, for the first source
+  in spec order without a passing record.
+
+The order of a run on its `ai-clip` sources is: the spend codes (`spend-missing`,
+`spend-unreadable`, `not-in-spend`, `spend-not-video`, `spend-hash-mismatch`), then
+`clip-look-stale`, then `clip-not-looked`, then the codes of the cut itself (`ffmpeg-missing`,
+`shape-mismatch`, `piece-past-end`). A spend fault and a missing look on one source give the
+spend code.
+
+### The clip look of an ai-clip source (A70)
+
+A clip look record says that a named person looked at frames taken across the whole clip under
+the clip lines (`docs/getspace-clip-look.md`). The still look reads the start still alone; this
+one reads the made clip, where a door can swing into the next car.
+
+- `--clip-look <dir>` — the look folder, on `apply` and on `check`. It sits outside any repo.
+- `npm run clip:look -- sheet ...` makes the frames of a clip and the sheet picture;
+  `npm run clip:look -- ack ...` writes the record `<clip sha256>.cliplook.json`.
+- Each `ai-clip` source of the spec is asked for a passing record of its sha256, in spec order,
+  also one that `--only` leaves unused. Two sources with one sha256 are held to the one record.
+- The record is read on content, not on its file name: schema, clip sha256, checklist version,
+  the frame times of the record's own `duration_s` and `fps`, one frame sha256 per time, the
+  answers against the record's own `cars`, and a by name and a reason on each waived entry.
+- The verdict is the one function `checkClipLook` of `video/clipLook.ts`: `apply` calls it, and
+  `film:cut` (ticket a69-film-cut) calls the same verdict for each clip beat.
+- A spec with no `ai-clip` source is not asked: `--clip-look` is not read.
+- `check` holds each `ai-clip` source to the clip look as it holds it to `--spend`, before any
+  part line is printed.
+
 ### The check list of a recorded take (A59)
 
 A `recorded-clip` source needs a ready check list in `--intake`: `<sha256>.checklist.json` (schema
@@ -128,8 +166,8 @@ Each recorded-clip source of the spec is asked, in spec order, also one that `--
 unused; the line names the first whose list is not ready. The line is given in the per-source pass,
 right after `not-in-intake` of the same source: after `spend-missing` and `spend-unreadable`, and
 before the spend codes of an `ai-clip` source (`not-in-spend`, `spend-not-video`,
-`spend-hash-mismatch`). An `ai-clip` source is not asked for a check list, and `check` takes no
-`--intake` and reads no check list.
+`spend-hash-mismatch`) and the clip look codes (`clip-look-stale`, `clip-not-looked`). An `ai-clip`
+source is not asked for a check list, and `check` takes no `--intake` and reads no check list.
 
 The ready rule reads the `source_path` of the intake record and the file it names: the bytes there
 must still hash to the recorded sha256. An intake record written by hand needs that key, naming a
@@ -142,7 +180,7 @@ The codes that were there before: `bad-schema`, `unknown-key`, `bad-number`, `ba
 `beat-length`; `spec-invalid` (a spec that cannot be read or does not pass these checks; in
 `apply` also a graph filter outside the allowed list); in `apply` after the spec: `inside-repo`,
 `out-missing`, `source-missing`, `source-changed`, `not-in-intake`, `checklist-not-ready`,
-`ffmpeg-missing`, `ffprobe-missing`, `shape-mismatch`, `piece-past-end`, `ffmpeg-failed`, `usage`; in `check` also
+`clip-look-stale`, `clip-not-looked`, `ffmpeg-missing`, `ffprobe-missing`, `shape-mismatch`, `piece-past-end`, `ffmpeg-failed`, `usage`; in `check` also
 `nothing-to-check` and `output-missing`.
 
 `shape-mismatch` covers a source that cannot be probed, and a source whose size or rotation
@@ -200,13 +238,14 @@ A recorded take beside an AI clip in one video (made-up values):
       ]
     }
 
-    npm run clip:edit -- apply --spec <file> --clips <dir> --intake <dir> --spend <record> --spend <archive> --out <dir>
+    npm run clip:edit -- apply --spec <file> --clips <dir> --intake <dir> --spend <record> --spend <archive> --clip-look <look folder> --out <dir>
 
 `take-a` needs a `clip-intake/1` record in `--intake` and a ready check list beside it, and is cut
 by `output.crop_top` (80).
 `clip-b` needs none; it is used whole (240x400 scaled to 360x600) and is accepted when one line
 of the two record files has `"kind": "outcome"`, `"status": "ok"`, its `attempt_id`, a service
-of the AI video group and its `sha256` as `file_sha256`.
+of the AI video group and its `sha256` as `file_sha256`, and when the look folder holds its
+passing clip look record (`docs/getspace-clip-look.md`).
 
 ## The check
 
@@ -252,3 +291,7 @@ around the centre.
   cut as a take, with the take's crop. The record needs a `source_path` that names a file with the
   bytes of the take; one with no `source_path` is refused (`checklist-not-ready` with
   `intake-missing`).
+- `apply` and `check` hold no film spec, so they take the `duration_s`, `fps` and `cars` of a
+  clip look record as they are written: a hand-written record can lie, as a still look record
+  can. The look is tied to the exact bytes named in the spec: a re-encoded clip has another
+  sha256 and needs a new sheet and a new ack.

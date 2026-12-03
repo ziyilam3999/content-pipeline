@@ -12,6 +12,7 @@ import * as path from "path";
 
 import { SERVICE_CAP_GROUPS } from "../adapters/videogen";
 import type { ClipEditSpec } from "./clipEdit";
+import { checklistVersion, frameTimes } from "./clipLook";
 import { buildChecklist } from "./clipIntake";
 import { resolveSystemFfmpeg } from "./contactSheet";
 
@@ -330,14 +331,47 @@ export interface AiFixture extends SpecFixture {
   aiSha256: string;
   /** A folder for the made-up spend record files the tests write. */
   spendDir: string;
+  /** The look folder, holding a passing clip look record of the AI clip. */
+  lookDir: string;
+}
+
+/** A passing clip look record of a made-up clip: 4 s at 24 fps, the AI clip of the ai-mixed
+ *  fixture, no car; `over` replaces its fields. No video is read. */
+export function passingClipLook(sha256: string, over: Record<string, unknown> = {}): Record<string, unknown> {
+  const times = frameTimes(4, 24);
+  return {
+    schema: "clip-look/1",
+    clip_sha256: sha256,
+    checklist_version: checklistVersion(),
+    duration_s: 4,
+    fps: 24,
+    frame_times: times,
+    frame_sha256: times.map((_, i) => crypto.createHash("sha256").update(`made-up frame ${i} of ${sha256}`).digest("hex")),
+    item: "made-up-clip",
+    cars: [],
+    answers: { C1: "yes", C2: "yes", C4: "yes", C5: "yes" },
+    waived: [],
+    by: "made-up looker",
+    time: "2026-01-01T00:00:00.000Z",
+    ...over,
+  };
+}
+
+/** Write a passing clip look record of `sha256` into a look folder; returns its path. */
+export function writeClipLook(lookDir: string, sha256: string, over: Record<string, unknown> = {}): string {
+  const p = path.join(lookDir, `${sha256}.cliplook.json`);
+  fs.writeFileSync(p, `${JSON.stringify(passingClipLook(sha256, over), null, 2)}\n`);
+  return p;
 }
 
 /** The clips of aiMixedSpec: the take at 25 fps, the AI clip at 24 fps with a sound track and no
- *  intake record. */
+ *  intake record; the look folder holds a passing record of the AI clip. */
 export function makeAiMixedFixture(): AiFixture {
   const f = folders();
   const spendDir = path.join(f.root, "spend");
   fs.mkdirSync(spendDir);
+  const lookDir = path.join(f.root, "look");
+  fs.mkdirSync(lookDir);
   const take = makeSource(f, "take.mp4", [
     "-f",
     "lavfi",
@@ -381,7 +415,40 @@ export function makeAiMixedFixture(): AiFixture {
   const specPath = path.join(f.root, "spec.json");
   fs.writeFileSync(specPath, JSON.stringify(spec, null, 2) + "\n");
   const clipOf = { take: path.join(f.clipsDir, "take.mp4"), ai: path.join(f.clipsDir, "ai.mp4") };
-  return { ...f, spendDir, specPath, spec, sha256: take, clipFile: clipOf.take, clipOf, aiSha256, cleanup: () => fs.rmSync(f.root, { recursive: true, force: true }) };
+  writeClipLook(lookDir, aiSha256);
+  return { ...f, spendDir, lookDir, specPath, spec, sha256: take, clipFile: clipOf.take, clipOf, aiSha256, cleanup: () => fs.rmSync(f.root, { recursive: true, force: true }) };
+}
+
+export interface PaperFixture extends SpecFixture {
+  /** The sha256 of the made-up AI clip bytes (sha256 is the take's). */
+  aiSha256: string;
+  /** A folder for the made-up spend record files the tests write. */
+  spendDir: string;
+  /** An empty look folder for the clip look records a test writes. */
+  lookDir: string;
+}
+
+/** A fixture with no video at all: take.mp4 and ai.mp4 hold made-up bytes, and the spec is
+ *  aiMixedSpec of their sha256. clip:edit reaches the clip look gate before it probes a source
+ *  or runs ffmpeg, so the gate cases run without ffmpeg. */
+export function makeAiPaperFixture(): PaperFixture {
+  const f = folders();
+  const spendDir = path.join(f.root, "spend");
+  const lookDir = path.join(f.root, "look");
+  for (const d of [spendDir, lookDir]) fs.mkdirSync(d);
+  const bytes = (file: string, tag: string): string => {
+    const text = `made-up bytes of ${tag}, not a video`;
+    fs.writeFileSync(path.join(f.clipsDir, file), text);
+    return crypto.createHash("sha256").update(text).digest("hex");
+  };
+  const take = bytes("take.mp4", "the take");
+  const aiSha256 = bytes("ai.mp4", "the AI clip");
+  writeTakeFiles(f.intakeDir, "take.mp4", path.join(f.clipsDir, "take.mp4"), take);
+  const spec = aiMixedSpec(take, aiSha256);
+  const specPath = path.join(f.root, "spec.json");
+  fs.writeFileSync(specPath, JSON.stringify(spec, null, 2) + "\n");
+  const clipOf = { take: path.join(f.clipsDir, "take.mp4"), ai: path.join(f.clipsDir, "ai.mp4") };
+  return { ...f, spendDir, lookDir, specPath, spec, sha256: take, clipFile: clipOf.take, clipOf, aiSha256, cleanup: () => fs.rmSync(f.root, { recursive: true, force: true }) };
 }
 
 /** A zoom video of one piece: the detail clip 0 .. to s, ending at zoom_to. 30 fps. */

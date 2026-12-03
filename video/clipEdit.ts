@@ -13,6 +13,8 @@
  * Row A59: a recorded take is cut only under a ready check list in --intake (the verdict of
  * video/clipIntake.ts, the one clip intake check prints); the cut does not compare the video and clips
  * of a shown note with the cut.
+ * Row A70: an ai-clip source needs a passing clip look record of its sha256 in --clip-look (the
+ * verdict of video/clipLook.ts): a named person looked at frames across the whole clip.
  */
 
 import { spawnSync } from "child_process";
@@ -21,6 +23,7 @@ import * as fs from "fs";
 import * as path from "path";
 
 import { SERVICE_CAP_GROUPS } from "../adapters/videogen";
+import { checkClipLook, clipLookRefusal } from "./clipLook";
 import { checklistVerdict, resolveProbeTool } from "./clipIntake";
 import { generateContactSheet, hasSystemFfmpeg, resolveSystemFfmpeg, type ContactSheetBeat } from "./contactSheet";
 
@@ -871,6 +874,8 @@ export interface ApplyOpts {
   only?: string;
   /** The JSON-lines files of the spend record; an ai-clip source needs them. */
   spend?: string[];
+  /** The look folder of the clip look records; an ai-clip source needs a passing one. */
+  clipLook?: string;
 }
 
 /** Remove a plain file only (a folder planted at the name stays). */
@@ -963,6 +968,16 @@ export function applyEdit(opts: ApplyOpts): string[] {
   for (const code of SPEND_ORDER) {
     const first = spendFaults.find((f) => f.code === code);
     if (first !== undefined) throw new Refusal(code, `source ${first.id} ${SPEND_DETAIL[code]}`);
+  }
+
+  // The clip look (A70): each ai-clip source is asked for a passing record of its sha256, in
+  // spec order, also one that --only leaves unused (two sources with one sha256 share the
+  // record). The read is on content: video/clipLook.ts is the one verdict, also for film:cut.
+  const looks = sp.sources.filter(isAi).map((s) => ({ id: s.id, sha256: s.sha256, verdict: checkClipLook(opts.clipLook, s.sha256) }));
+  const lookFault = looks.find((x) => x.verdict.state === "stale") ?? looks.find((x) => x.verdict.state === "missing");
+  if (lookFault !== undefined) {
+    const refusal = clipLookRefusal(lookFault.id, lookFault.sha256, lookFault.verdict) as { code: string; detail: string };
+    throw new Refusal(refusal.code, refusal.detail);
   }
 
   if (!hasSystemFfmpeg()) throw new Refusal("ffmpeg-missing", "no system ffmpeg (the bundled one lacks gblur, overlay, pad, fps, loop and setpts)");
@@ -1071,7 +1086,7 @@ export function applyEdit(opts: ApplyOpts): string[] {
 }
 
 const USAGE =
-  "usage: clipEdit apply --spec <file> --clips <dir> --intake <dir> --out <dir> [--spend <file>]... [--only <slug>]\n";
+  "usage: clipEdit apply --spec <file> --clips <dir> --intake <dir> --out <dir> [--spend <file>]... [--clip-look <dir>] [--only <slug>]\n";
 
 export function runCli(argv: string[]): CliResult {
   if (argv[0] !== "apply") return { code: 2, out: "", err: USAGE };
@@ -1079,7 +1094,7 @@ export function runCli(argv: string[]): CliResult {
   const spend: string[] = [];
   for (let i = 1; i < argv.length; i += 2) {
     const k = argv[i];
-    if (!["--spec", "--clips", "--intake", "--out", "--only", "--spend"].includes(k) || i + 1 >= argv.length) {
+    if (!["--spec", "--clips", "--intake", "--out", "--only", "--spend", "--clip-look"].includes(k) || i + 1 >= argv.length) {
       return { code: 2, out: "", err: USAGE };
     }
     if (k === "--spend") spend.push(argv[i + 1]); // may be named more than once
@@ -1094,6 +1109,7 @@ export function runCli(argv: string[]): CliResult {
       out: vals["--out"],
       only: vals["--only"],
       spend,
+      clipLook: vals["--clip-look"],
     });
     return { code: 0, out: lines.map((l) => `${l}\n`).join(""), err: "" };
   } catch (err) {

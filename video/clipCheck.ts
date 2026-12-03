@@ -4,7 +4,8 @@
  * crop and still parts read pixels with the system ffmpeg, as does the zoom part of a video with
  * a zoom piece (A57). These pixel parts use the checked source's size, crop_top and pad.
  * It reads the spec, the source clips and the mp4, and writes nothing. An ai-clip source of the spec
- * is held to the spend record named by --spend, as in apply, before any part line is printed.
+ * is held to the spend record named by --spend, as in apply, before any part line is printed,
+ * and (A70) to the clip look record in --clip-look.
  */
 
 import { spawnSync } from "child_process";
@@ -13,6 +14,7 @@ import * as fs from "fs";
 import * as path from "path";
 
 import { SERVICE_CAP_GROUPS } from "../adapters/videogen";
+import { checkClipLook, clipLookRefusal } from "./clipLook";
 import { resolveProbeTool } from "./clipIntake";
 import { hasSystemFfmpeg, resolveSystemFfmpeg } from "./contactSheet";
 import {
@@ -519,6 +521,8 @@ export interface CheckOpts {
   only?: string;
   /** The JSON-lines files of the spend record; a spec with an ai-clip source needs them. */
   spend?: string[];
+  /** The look folder of the clip look records; an ai-clip source needs a passing one. */
+  clipLook?: string;
 }
 
 function checkEdit(opts: CheckOpts): { lines: string[]; fail: number } {
@@ -566,6 +570,15 @@ function checkEdit(opts: CheckOpts): { lines: string[]; fail: number } {
     if (first !== undefined) throw first;
   }
 
+  // The clip look (A70), as apply asks for it: each ai-clip source in spec order, also one that
+  // --only leaves unused; the verdict of video/clipLook.ts is the one both read.
+  const looks = sp.sources.filter(isAi).map((s) => ({ id: s.id, sha256: s.sha256, verdict: checkClipLook(opts.clipLook, s.sha256) }));
+  const lookFault = looks.find((x) => x.verdict.state === "stale") ?? looks.find((x) => x.verdict.state === "missing");
+  if (lookFault !== undefined) {
+    const refusal = clipLookRefusal(lookFault.id, lookFault.sha256, lookFault.verdict) as { code: string; detail: string };
+    throw new Refusal(refusal.code, refusal.detail);
+  }
+
   try {
     if (!fs.statSync(opts.out).isDirectory()) throw new Error("not a folder");
   } catch {
@@ -596,7 +609,7 @@ function checkEdit(opts: CheckOpts): { lines: string[]; fail: number } {
   return { lines, fail };
 }
 
-const USAGE = "usage: clipEdit check --spec <file> --clips <dir> --out <dir> [--spend <file>]... [--only <slug>]\n";
+const USAGE = "usage: clipEdit check --spec <file> --clips <dir> --out <dir> [--spend <file>]... [--clip-look <dir>] [--only <slug>]\n";
 
 export function runCheckCli(argv: string[]): CliResult {
   if (argv[0] !== "check") return { code: 2, out: "", err: USAGE };
@@ -604,7 +617,7 @@ export function runCheckCli(argv: string[]): CliResult {
   const spend: string[] = [];
   for (let i = 1; i < argv.length; i += 2) {
     const k = argv[i];
-    if (!["--spec", "--clips", "--out", "--only", "--spend"].includes(k) || i + 1 >= argv.length) {
+    if (!["--spec", "--clips", "--out", "--only", "--spend", "--clip-look"].includes(k) || i + 1 >= argv.length) {
       return { code: 2, out: "", err: USAGE };
     }
     if (k === "--spend") spend.push(argv[i + 1]); // may be named more than once
@@ -612,7 +625,7 @@ export function runCheckCli(argv: string[]): CliResult {
   }
   if (!vals["--spec"] || !vals["--clips"] || !vals["--out"]) return { code: 2, out: "", err: USAGE };
   try {
-    const r = checkEdit({ spec: vals["--spec"], clips: vals["--clips"], out: vals["--out"], only: vals["--only"], spend });
+    const r = checkEdit({ spec: vals["--spec"], clips: vals["--clips"], out: vals["--out"], only: vals["--only"], spend, clipLook: vals["--clip-look"] });
     return { code: r.fail === 0 ? 0 : 1, out: r.lines.map((l) => `${l}\n`).join(""), err: "" };
   } catch (err) {
     if (err instanceof Refusal) return { code: 2, out: "", err: `${err.message}\n` };

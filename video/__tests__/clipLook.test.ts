@@ -1,0 +1,789 @@
+/**
+ * Row A70 — clip:look tests: the sheet verb, the ack verb, the lines, the frame rule and the
+ * verdict of the gate. Made-up values: the clips are made at test time by the system ffmpeg
+ * (flat colours, a few dozen frames), the film specs are built here, look folders live under
+ * the OS temp folder. The rule cases need no ffmpeg; the sheet and ack cases need it and are
+ * skipped, with the reason in the name, when it is missing.
+ */
+
+import { spawnSync } from "child_process";
+import * as crypto from "crypto";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+
+import * as contactSheet from "../contactSheet";
+import { resolveSystemFfmpeg } from "../contactSheet";
+import { passingClipLook, writeClipLook } from "../clipEditFixture";
+import {
+  CLIP_CHECKLIST_VERSION,
+  CLIP_LINES,
+  CLIP_LOOK_SCHEMA,
+  CLIP_SHEET_SCHEMA,
+  MAX_GAP_S,
+  MIN_FRAMES,
+  SHEET_TILE_WIDTH,
+  checkClipLook,
+  checklistVersion,
+  clipLookRecordFault,
+  clipLookRefusal,
+  frameTimes,
+  runClipLook,
+  sheetGrid,
+  type CliResult,
+} from "../clipLook";
+import { checkFilmSpec } from "../filmSpec";
+import { countMatching, decodePng } from "../pngProbe";
+
+jest.setTimeout(120000);
+
+const REPO = path.resolve(__dirname, "..", "..");
+const DOC = path.join(REPO, "docs", "getspace-clip-look.md");
+
+const made: string[] = [];
+const fixtures: { cleanup: () => void }[] = [];
+afterAll(() => {
+  for (const f of fixtures) f.cleanup();
+  for (const d of made) fs.rmSync(d, { recursive: true, force: true });
+});
+
+function tmp(name: string): string {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), `a71-clip-look-${name}-`));
+  made.push(d);
+  return d;
+}
+
+function ff(args: string[]): void {
+  const r = spawnSync(resolveSystemFfmpeg(), ["-y", "-v", "error", ...args], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  if (r.status !== 0) throw new Error(`ffmpeg failed: ${r.stderr}`);
+}
+
+function ffTest(name: string, fn: () => void): void {
+  if (process.platform === "win32") test.skip(`${name} (win32)`, fn);
+  else if (!contactSheet.hasSystemFfmpeg()) test.skip(`${name} (no-system-ffmpeg)`, fn);
+  else test(name, fn);
+}
+
+function sha(b: Buffer | string): string {
+  return crypto.createHash("sha256").update(b).digest("hex");
+}
+
+function writeJson(file: string, value: unknown): string {
+  fs.writeFileSync(file, JSON.stringify(value, null, 2) + "\n");
+  return file;
+}
+
+/** The names under a folder, each folder and file, in walking order. */
+function tree(dir: string): string[] {
+  const out: string[] = [];
+  const walk = (d: string, pre: string): void => {
+    for (const n of fs.readdirSync(d).sort()) {
+      out.push(pre + n);
+      if (fs.statSync(path.join(d, n)).isDirectory()) walk(path.join(d, n), `${pre}${n}/`);
+    }
+  };
+  walk(dir, "");
+  return out;
+}
+
+// ── a film spec made in the test ─────────────────────────────────────────────────────────
+
+type Any = Record<string, any>;
+const LAYOUT = "The parking bays are in straight rows side by side";
+const STILL_TAIL = "no licence plate is visible on any car; no brand logos, badges or readable text anywhere";
+const GIVER = { id: "giver-car", role: "giver", colour: "white", body: "hatchback" };
+
+/** A film spec that passes film:spec check, with two clips: clip-a shows the giver's car, clip-b none. */
+function filmSpec(): Any {
+  const noCar = { scene: "no-car", place: "car-park", cars: [], price_usd: 0.04 };
+  const clip = (id: string, withCar: boolean): Any => ({
+    id,
+    start_still: `still-${id}`,
+    place: "car-park",
+    cars: withCar ? [GIVER.id] : [],
+    prompt: withCar
+      ? `One continuous shot from the passenger footwell: the door opens into the clear space beside the car; the giver's car is a white hatchback. ${LAYOUT}. No text on screen.`
+      : `One continuous shot from the passenger footwell of an empty bay. ${LAYOUT}. No text on screen.`,
+    seconds: 5,
+    model: "made-up-model",
+    price_usd: 0.25,
+  });
+  return {
+    schema: "film-spec/1",
+    film: { slug: "made-up-film", width: 720, height: 1280, fps: 30, max_seconds: 20 },
+    budget: { ledger: "made-up-spend.jsonl", cap_usd: 1, reserve_usd: 0.1 },
+    beats: [{ n: 1, kind: "card", seconds: 2, line: "line-1" }],
+    lines: [{ id: "line-1", words: "The car waits.", language: "en", voice: "made-up-voice" }],
+    captions: [],
+    cars: [GIVER],
+    car_park: { layout: "straight-rows" },
+    stills: [0, 1].map((i) => ({ ...noCar, id: `still-clip-${i === 0 ? "a" : "b"}`, prompt: `Photorealistic empty walkway of an indoor car park, soft daylight, portrait format. ${LAYOUT}. ${STILL_TAIL}` })),
+    clips: [clip("clip-a", true), clip("clip-b", false)],
+    screens: [],
+    facts: [],
+  };
+}
+
+let specFile: string | null = null;
+/** The made-up film spec as a file (made once). */
+function theSpec(): string {
+  if (specFile === null) specFile = writeJson(path.join(tmp("spec"), "film-spec.json"), filmSpec());
+  return specFile;
+}
+
+// ── a sheet made once, shared by the ack cases ───────────────────────────────────────────
+
+interface Sheeted {
+  root: string;
+  clip: string;
+  sha: string;
+  spec: string;
+  out: string;
+  sidecar: Any;
+}
+
+let sharedA: Sheeted | null = null;
+let sharedB: Sheeted | null = null;
+
+/** A 3 s 10 fps flat clip and the sheet of one item of the spec, made by the real command once. */
+function sheetOnce(item: "clip-a" | "clip-b"): Sheeted {
+  const cached = item === "clip-a" ? sharedA : sharedB;
+  if (cached !== null) return cached;
+  const root = tmp("sheet");
+  const clip = path.join(root, `${item}.mp4`);
+  ff(["-f", "lavfi", "-i", "color=c=0x008080:s=240x400:r=10:d=3", "-c:v", "libx264", "-pix_fmt", "yuv420p", clip]);
+  const spec = writeJson(path.join(root, "film-spec.json"), filmSpec());
+  const out = path.join(root, "out");
+  fs.mkdirSync(out);
+  const r = runClipLook(["sheet", "--clip", clip, "--spec", spec, "--item", item, "--out", out]);
+  if (r.code !== 0) throw new Error(`the shared sheet of ${item} failed: ${r.err}`);
+  const shaOf = sha(fs.readFileSync(clip));
+  const s: Sheeted = { root, clip, sha: shaOf, spec, out, sidecar: JSON.parse(fs.readFileSync(path.join(out, `${shaOf}.clipsheet.json`), "utf8")) };
+  if (item === "clip-a") sharedA = s;
+  else sharedB = s;
+  return s;
+}
+
+/** A fresh look folder that holds the sidecar of `s` alone; an ack case writes its record there. */
+function freshOut(s: Sheeted): string {
+  const out = tmp("ack-out");
+  fs.copyFileSync(path.join(s.out, `${s.sha}.clipsheet.json`), path.join(out, `${s.sha}.clipsheet.json`));
+  return out;
+}
+
+/** The names in a look folder after a refused ack: the sidecar alone, no record. */
+function onlySidecar(s: Sheeted, out: string): void {
+  expect(fs.readdirSync(out).sort()).toEqual([`${s.sha}.clipsheet.json`]);
+}
+
+/**
+ * ack of the sheet `s` with `answers` (an object written as JSON, or a raw text) in the look
+ * folder `out`. `drop` names a flag the call leaves out; `extra` holds --waive pairs.
+ */
+function ack(
+  s: Sheeted,
+  out: string,
+  answers: unknown,
+  extra: string[] = [],
+  over: Record<string, string> = {},
+  drop: string[] = [],
+): CliResult {
+  const file = path.join(s.root, "answers.json");
+  fs.writeFileSync(file, typeof answers === "string" ? answers : JSON.stringify(answers));
+  const vals: Record<string, string> = { "--clip": s.clip, "--spec": s.spec, "--item": s.sidecar.item, "--answers": file, "--by": "made-up-looker", "--out": out, ...over };
+  const argv: string[] = [];
+  for (const k of Object.keys(vals)) {
+    if (drop.includes(k)) continue;
+    argv.push(k, vals[k]);
+  }
+  return runClipLook(["ack", ...argv, ...extra]);
+}
+
+function refused(r: CliResult, code: string): void {
+  expect(r.code).toBe(2);
+  expect(r.out).toBe("");
+  expect(r.err.split("\n").filter((l) => l !== "")).toEqual([expect.stringMatching(new RegExp(`^${code}\\b`))]);
+}
+
+const YES_ALL = { C1: "yes", C2: "yes", C4: "yes", C5: "yes" };
+const NA_CAR = { C1: "na", C2: "na", C4: "yes", C5: "na" };
+
+/** The flat colour of the sheet clips (0x008080) and the block colour of the replay clip (0xFF0000), after h264. */
+const near = (hex: number, tol: number) => (r: number, g: number, b: number): boolean =>
+  Math.abs(r - ((hex >> 16) & 255)) <= tol && Math.abs(g - ((hex >> 8) & 255)) <= tol && Math.abs(b - (hex & 255)) <= tol;
+const isTeal = near(0x008080, 14);
+const isRed = near(0xff0000, 40);
+
+// ── (2) the frame times ──────────────────────────────────────────────────────────────────
+
+describe("clip:look frame times", () => {
+  const cases: [number, number][] = [
+    [1, 10],
+    [5, 24],
+    [10.2, 30],
+  ];
+  for (const [d, f] of cases) {
+    test(`(2) frame times of a ${d} s clip at ${f} fps: first 0, last ${d} - 1/${f}, increasing, no gap above ${MAX_GAP_S} s, at least ${MIN_FRAMES} times`, () => {
+      const t = frameTimes(d, f);
+      expect(t.length).toBeGreaterThanOrEqual(MIN_FRAMES);
+      expect(t.length).toBe(Math.max(MIN_FRAMES, Math.ceil((d - 1 / f) / MAX_GAP_S) + 1));
+      expect(t[0]).toBe(0);
+      expect(t[t.length - 1]).toBeCloseTo(d - 1 / f, 6);
+      for (let i = 1; i < t.length; i++) {
+        expect(t[i]).toBeGreaterThan(t[i - 1]);
+        expect(t[i] - t[i - 1]).toBeLessThanOrEqual(MAX_GAP_S + 1e-9);
+      }
+    });
+  }
+
+  test("(2b) a frame rate of 0 or not a number, and a length not above one frame, give no frame times", () => {
+    expect(frameTimes(3, 0)).toEqual([]);
+    expect(frameTimes(3, NaN)).toEqual([]);
+    expect(frameTimes(0.1, 10)).toEqual([]);
+    expect(frameTimes(NaN, 24)).toEqual([]);
+    expect(frameTimes(0.2, 10).length).toBeGreaterThanOrEqual(MIN_FRAMES); // one frame interval past one frame
+  });
+
+  test("(2c) the sheet grid: 8 frames give 3 columns and 3 rows, 9 give 3 and 3, 16 give 4 and 4", () => {
+    expect(sheetGrid(8)).toEqual({ cols: 3, rows: 3 });
+    expect(sheetGrid(9)).toEqual({ cols: 3, rows: 3 });
+    expect(sheetGrid(16)).toEqual({ cols: 4, rows: 4 });
+  });
+});
+
+// ── (5) the version and the doc ──────────────────────────────────────────────────────────
+
+describe("clip:look checklist version", () => {
+  test("(5) the exported version is the first 12 hex of the sha256 of the line texts joined by LF; four lines, C3 kept free", () => {
+    expect(CLIP_LINES.map((l) => l.id)).toEqual(["C1", "C2", "C4", "C5"]);
+    expect(CLIP_LINES.map((l) => l.carOnly)).toEqual([true, true, false, true]);
+    expect(CLIP_CHECKLIST_VERSION).toMatch(/^[0-9a-f]{12}$/);
+    const computed = crypto.createHash("sha256").update(CLIP_LINES.map((l) => l.text).join("\n"), "utf8").digest("hex").slice(0, 12);
+    expect(CLIP_CHECKLIST_VERSION).toBe(computed);
+  });
+
+  test("(5b) a list with one word of one line changed gives another version", () => {
+    const changed = CLIP_LINES.map((l, i) => (i === 1 ? { ...l, text: l.text.replace("colour", "color") } : l));
+    expect(changed[1].text).not.toBe(CLIP_LINES[1].text);
+    expect(checklistVersion(changed)).toMatch(/^[0-9a-f]{12}$/);
+    expect(checklistVersion(changed)).not.toBe(CLIP_CHECKLIST_VERSION);
+    expect(checklistVersion([...CLIP_LINES].reverse())).not.toBe(CLIP_CHECKLIST_VERSION); // the order counts
+    expect(checklistVersion()).toBe(CLIP_CHECKLIST_VERSION);
+  });
+
+  test("(5c) docs/getspace-clip-look.md holds each line text, the car-only marks, the version, MIN_FRAMES and MAX_GAP_S", () => {
+    const doc = fs.readFileSync(DOC, "utf8").replace(/\r\n/g, "\n");
+    expect(doc).toContain(`checklist version \`${CLIP_CHECKLIST_VERSION}\``);
+    for (const l of CLIP_LINES) {
+      expect(doc).toContain(`| ${l.id} | ${l.carOnly ? "yes" : "no"} | ${l.text} |`);
+    }
+    expect(doc).toContain(`MIN_FRAMES = ${MIN_FRAMES}`);
+    expect(doc).toContain(`MAX_GAP_S = ${MAX_GAP_S}`);
+  });
+});
+
+// ── the verdict of the gate, on content ──────────────────────────────────────────────────
+
+describe("clip:look verdict on content", () => {
+  const SHA = "ab".repeat(32);
+  /** The verdict of a record `over` writes over the passing one, in a fresh look folder. */
+  const verdictOf = (over: Record<string, unknown>, lines = CLIP_LINES): ReturnType<typeof checkClipLook> => {
+    const dir = tmp("verdict");
+    writeClipLook(dir, SHA, over);
+    return checkClipLook(dir, SHA, lines);
+  };
+
+  test("(6v) no look folder, a folder without the record, a file that is not JSON, a record for another clip: missing", () => {
+    expect(checkClipLook(undefined, SHA)).toEqual({ state: "missing", detail: expect.any(String) });
+    expect(checkClipLook(tmp("no-record"), SHA).state).toBe("missing");
+    const notJson = tmp("not-json");
+    fs.writeFileSync(path.join(notJson, `${SHA}.cliplook.json`), "not json\n");
+    expect(checkClipLook(notJson, SHA).state).toBe("missing");
+    const dir = tmp("other-clip");
+    writeClipLook(dir, "cd".repeat(32));
+    expect(checkClipLook(dir, SHA).state).toBe("missing");
+    // the record of another clip in the folder does not pass for this one, and vice versa
+    expect(checkClipLook(dir, "cd".repeat(32))).toEqual({ state: "ok", version: CLIP_CHECKLIST_VERSION });
+  });
+
+  test("(6w) the record the fixture writes passes; the faults of content each give missing, naming the fault", () => {
+    expect(passingClipLook(SHA).checklist_version).toBe(CLIP_CHECKLIST_VERSION);
+    expect(verdictOf({})).toEqual({ state: "ok", version: CLIP_CHECKLIST_VERSION });
+    const faults: [string, Record<string, unknown>, RegExp][] = [
+      ["another schema", { schema: "clip-look/2" }, /another schema/],
+      ["another clip", { clip_sha256: "cd".repeat(32) }, /another clip/],
+      ["no person", { by: "  " }, /names no person/],
+      ["no time", { time: "" }, /holds no time/],
+      ["frame rate 0", { fps: 0 }, /frame rate 0/],
+      ["length of one frame", { duration_s: 1 / 24 }, /not above one frame/],
+      ["two frame times", { frame_times: [0, 3.958333], frame_sha256: ["ab".repeat(32), "cd".repeat(32)] }, /frame times are not the \d+ times/],
+      ["a frame sha256 short", { frame_sha256: (passingClipLook(SHA).frame_sha256 as string[]).slice(1) }, /one sha256 per frame time/],
+      ["a frame sha256 not hex", { frame_sha256: (passingClipLook(SHA).frame_sha256 as string[]).map((h, i) => (i === 0 ? `zz${h.slice(2)}` : h)) }, /one sha256 per frame time/],
+      ["a no", { answers: { ...YES_ALL, C1: "no" } }, /line C1: the answer "no"/],
+      ["na on C4", { answers: { ...YES_ALL, C4: "na" } }, /line C4: na is taken on a line that is not car-only/],
+      ["na on C1 with a car", { cars: [GIVER], answers: { ...YES_ALL, C1: "na" } }, /line C1: na is taken on an item that shows a car/],
+      ["an unknown line", { answers: { ...YES_ALL, C3: "yes" } }, /line C3 is not a line/],
+      ["a waived entry with no reason", { answers: { ...YES_ALL, C4: "waived" }, waived: [{ line: "C4", by: "made-up looker", reason: "" }] }, /line C4: the waive holds no reason/],
+      ["a waived entry with no by name", { answers: { ...YES_ALL, C4: "waived" }, waived: [{ line: "C4", by: "", reason: "made-up reason" }] }, /line C4: the waive holds no by name/],
+      ["waived with no waive", { answers: { ...YES_ALL, C4: "waived" }, waived: [] }, /line C4: waived with no waive/],
+      ["a waive on a line answered yes", { answers: YES_ALL, waived: [{ line: "C4", by: "made-up looker", reason: "made-up reason" }] }, /line C4: a waive is given but the answer is yes/],
+    ];
+    for (const [named, over, fault] of faults) {
+      const v = verdictOf(over);
+      expect([named, v.state]).toEqual([named, "missing"]);
+      expect([named, (v as { detail: string }).detail]).toEqual([named, expect.stringMatching(fault)]);
+    }
+    // na on the three car-only lines passes for an item with no car, and a waiver passes with a name and a reason
+    expect(verdictOf({ answers: NA_CAR })).toEqual({ state: "ok", version: CLIP_CHECKLIST_VERSION });
+    expect(
+      verdictOf({ answers: { ...YES_ALL, C4: "waived" }, waived: [{ line: "C4", by: "made-up looker", reason: "made-up reason" }] }),
+    ).toEqual({ state: "ok", version: CLIP_CHECKLIST_VERSION });
+  });
+
+  test("(6s) a record of another checklist version is stale, before its content is read", () => {
+    expect(verdictOf({ checklist_version: "000000000000" })).toEqual({ state: "stale", recordVersion: "000000000000" });
+    expect(verdictOf({ checklist_version: "000000000000", answers: { C1: "no" } })).toEqual({ state: "stale", recordVersion: "000000000000" });
+    // under the lines with one word changed the current record reads as stale
+    const changed = CLIP_LINES.map((l, i) => (i === 1 ? { ...l, text: l.text.replace("colour", "color") } : l));
+    const dir = tmp("old-lines");
+    writeClipLook(dir, SHA);
+    expect(checkClipLook(dir, SHA, changed)).toEqual({ state: "stale", recordVersion: CLIP_CHECKLIST_VERSION });
+    expect(clipLookRecordFault(passingClipLook(SHA), SHA)).toBeNull();
+  });
+
+  test("(6x) a hand record with a huge duration_s refuses clip-not-looked without throwing RangeError", () => {
+    const v = verdictOf({ duration_s: 1e12 });
+    expect(v.state).toBe("missing");
+    expect((v as { detail: string }).detail).toMatch(/frame times are not/);
+  });
+
+  test("(6y) a record with no checklist_version reads as clip-not-looked, not clip-look-stale", () => {
+    const dir = tmp("no-version");
+    const rec = passingClipLook(SHA) as Record<string, unknown>;
+    delete rec.checklist_version;
+    fs.writeFileSync(path.join(dir, `${SHA}.cliplook.json`), `${JSON.stringify(rec, null, 2)}\n`);
+    const v = checkClipLook(dir, SHA);
+    expect(v.state).toBe("missing");
+    expect((v as { detail: string }).detail).toMatch(/checklist version/);
+  });
+
+  test("(6z) a record whose cars is not an array refuses clip-not-looked even with na on C1/C2/C5", () => {
+    for (const cars of [null, "none", {}, undefined]) {
+      const dir = tmp("bad-cars");
+      const rec = { ...passingClipLook(SHA), answers: NA_CAR, cars } as Record<string, unknown>;
+      if (cars === undefined) delete rec.cars;
+      fs.writeFileSync(path.join(dir, `${SHA}.cliplook.json`), `${JSON.stringify(rec, null, 2)}\n`);
+      const v = checkClipLook(dir, SHA);
+      expect(v.state).toBe("missing");
+      expect((v as { detail: string }).detail).toMatch(/cars list/);
+    }
+  });
+});
+
+// ── (1) the sheet verb ───────────────────────────────────────────────────────────────────
+
+describe("clip:look sheet", () => {
+  test("(1) package.json holds the script line", () => {
+    const pkg = JSON.parse(fs.readFileSync(path.join(REPO, "package.json"), "utf8")) as { scripts: Record<string, string> };
+    expect(pkg.scripts["clip:look"]).toBe("tsx tools/clipLook.ts");
+    expect(fs.existsSync(path.join(REPO, "tools", "clipLook.ts"))).toBe(true);
+  });
+
+  test("(1) the made-up film spec passes film:spec check", () => {
+    expect(checkFilmSpec(filmSpec())).toEqual([]);
+    const bad = filmSpec();
+    bad.schema = "film-spec/2";
+    expect(checkFilmSpec(bad).length).toBeGreaterThan(0);
+  });
+
+  ffTest("(1) sheet on a 3 s 10 fps clip exits 0 and writes the three outputs; the sidecar holds the clip sha256, duration_s, fps, the N frame times, one sha256 per frame, the item and its cars", () => {
+    const s = sheetOnce("clip-a");
+    expect(Object.keys(s.sidecar).sort()).toEqual(["cars", "clip_sha256", "duration_s", "fps", "frame_sha256", "frame_times", "grid", "item", "schema", "tile"].sort());
+    expect(s.sidecar.schema).toBe(CLIP_SHEET_SCHEMA);
+    expect(s.sidecar.clip_sha256).toBe(s.sha);
+    expect(s.sidecar.duration_s).toBe(3);
+    expect(s.sidecar.fps).toBe(10);
+    const times = frameTimes(3, 10);
+    expect(times).toHaveLength(MIN_FRAMES);
+    expect(s.sidecar.frame_times).toEqual(times);
+    const framesDir = path.join(s.out, `${s.sha}.frames`);
+    const names = fs.readdirSync(framesDir).sort();
+    expect(names).toHaveLength(times.length);
+    expect(names.filter((n) => n.endsWith(".png"))).toHaveLength(times.length);
+    expect(s.sidecar.frame_sha256).toEqual(names.map((n) => sha(fs.readFileSync(path.join(framesDir, n)))));
+    expect(s.sidecar.item).toBe("clip-a");
+    expect(s.sidecar.cars).toEqual([{ id: "giver-car", colour: "white", body: "hatchback" }]);
+    expect(fs.readdirSync(s.out).sort()).toEqual([`${s.sha}.clipsheet.json`, `${s.sha}.frames`, `${s.sha}.sheet.png`].sort());
+    // each frame is a PNG of the clip size on the flat colour; the sheet picture tiles them
+    for (const n of names) {
+      const img = decodePng(fs.readFileSync(path.join(framesDir, n)));
+      expect([img.width, img.height]).toEqual([240, 400]);
+      expect(countMatching(img, { sx: 0, sy: 0, sw: 1, sh: 1 }, isTeal)).toBeGreaterThan((240 * 400) / 2);
+    }
+    const sheet = decodePng(fs.readFileSync(path.join(s.out, `${s.sha}.sheet.png`)));
+    const { cols, rows } = sheetGrid(times.length);
+    expect(s.sidecar.grid).toEqual({ cols, rows });
+    expect(sheet.width).toBe(cols * SHEET_TILE_WIDTH);
+    expect(sheet.height).toBe(rows * s.sidecar.tile.height);
+  });
+
+  /** A look folder for one refused sheet run. */
+  const newOut = (): string => tmp("sheet-out");
+
+  ffTest("(1) a text file as the clip refuses clip-unreadable and writes nothing", () => {
+    const root = tmp("text");
+    const clip = path.join(root, "not-a-video.mp4");
+    fs.writeFileSync(clip, "made-up text, not a video\n");
+    const out = newOut();
+    const r = runClipLook(["sheet", "--clip", clip, "--spec", theSpec(), "--item", "clip-a", "--out", out]);
+    refused(r, "clip-unreadable");
+    expect(fs.readdirSync(out)).toEqual([]);
+  });
+
+  ffTest("(1) a clip with no video stream (sound only) refuses clip-unreadable and writes nothing", () => {
+    const root = tmp("audio-only");
+    const clip = path.join(root, "sound.mp4");
+    ff(["-f", "lavfi", "-i", "sine=frequency=440:duration=1", "-c:a", "aac", clip]);
+    const out = newOut();
+    const r = runClipLook(["sheet", "--clip", clip, "--spec", theSpec(), "--item", "clip-a", "--out", out]);
+    refused(r, "clip-unreadable");
+    expect(fs.readdirSync(out)).toEqual([]);
+  });
+
+  ffTest("(1) a one-frame clip, whose length is not above one frame, refuses clip-unreadable and writes nothing", () => {
+    const root = tmp("one-frame");
+    const clip = path.join(root, "one-frame.mp4");
+    ff(["-f", "lavfi", "-i", "color=c=0x008080:s=240x400:r=10:d=0.1", "-frames:v", "1", "-c:v", "libx264", "-pix_fmt", "yuv420p", clip]);
+    const out = newOut();
+    const r = runClipLook(["sheet", "--clip", clip, "--spec", theSpec(), "--item", "clip-a", "--out", out]);
+    refused(r, "clip-unreadable");
+    expect(fs.readdirSync(out)).toEqual([]);
+  });
+
+  ffTest("(1) a clip whose header names three seconds but whose data stops early: ffmpeg gives fewer than N frames, clip-unreadable, and the frames of the run stay out of --out", () => {
+    const root = tmp("cut-short");
+    const full = path.join(root, "full.mp4");
+    ff(["-f", "lavfi", "-i", "color=c=0x008080:s=240x400:r=10:d=3", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart", full]);
+    const bytes = fs.readFileSync(full);
+    const clip = path.join(root, "cut-short.mp4");
+    fs.writeFileSync(clip, bytes.subarray(0, Math.floor(bytes.length * 0.4))); // the index (moov) is in front; the frames stop early
+    const out = newOut();
+    const r = runClipLook(["sheet", "--clip", clip, "--spec", theSpec(), "--item", "clip-a", "--out", out]);
+    refused(r, "clip-unreadable");
+    expect(fs.readdirSync(out)).toEqual([]);
+  });
+
+  ffTest("(1) a second sheet into the same --out refuses sheet-exists and leaves the first as it was", () => {
+    const s = sheetOnce("clip-a");
+    const before = tree(s.out);
+    const r = runClipLook(["sheet", "--clip", s.clip, "--spec", s.spec, "--item", "clip-a", "--out", s.out]);
+    refused(r, "sheet-exists");
+    expect(tree(s.out)).toEqual(before);
+  });
+
+  ffTest("(1) a leftover .<sha>.frames.part folder refuses sheet-exists and writes nothing", () => {
+    const s = sheetOnce("clip-a");
+    const out = newOut();
+    const part = path.join(out, `.${s.sha}.frames.part`);
+    fs.mkdirSync(part);
+    const before = tree(out);
+    const r = runClipLook(["sheet", "--clip", s.clip, "--spec", s.spec, "--item", "clip-a", "--out", out]);
+    refused(r, "sheet-exists");
+    expect(tree(out)).toEqual(before);
+  });
+
+  ffTest("(1) --out inside a repo refuses out-inside-repo", () => {
+    const work = tmp("work");
+    fs.mkdirSync(path.join(work, ".git"));
+    const out = path.join(work, "look");
+    fs.mkdirSync(out);
+    const r = runClipLook(["sheet", "--clip", "made-up.mp4", "--spec", theSpec(), "--item", "clip-a", "--out", out]);
+    refused(r, "out-inside-repo");
+    expect(fs.readdirSync(out)).toEqual([]);
+  });
+
+  ffTest("(1) a missing flag refuses usage", () => {
+    const out = newOut();
+    refused(runClipLook(["sheet", "--clip", "made-up.mp4", "--spec", theSpec(), "--out", out]), "usage");
+    refused(runClipLook(["sheet", "--clip", "made-up.mp4", "--spec", theSpec(), "--item", "clip-a", "--out"]), "usage"); // --out without a value
+    refused(runClipLook(["ack", "--clip", "made-up.mp4"]), "usage");
+    refused(runClipLook(["look", "--clip", "made-up.mp4"]), "usage"); // no such verb
+    expect(fs.readdirSync(out)).toEqual([]);
+  });
+
+  ffTest("(1) a spec that film:spec check refuses gives spec-invalid", () => {
+    const root = tmp("bad-spec");
+    const clip = path.join(root, "clip.mp4");
+    ff(["-f", "lavfi", "-i", "color=c=0x008080:s=240x400:r=10:d=3", "-c:v", "libx264", "-pix_fmt", "yuv420p", clip]);
+    const bad = filmSpec();
+    bad.clips[0].prompt = "A door opens.";
+    expect(checkFilmSpec(bad).length).toBeGreaterThan(0);
+    const spec = writeJson(path.join(root, "film-spec.json"), bad);
+    const out = newOut();
+    const r = runClipLook(["sheet", "--clip", clip, "--spec", spec, "--item", "clip-a", "--out", out]);
+    refused(r, "spec-invalid");
+    // a spec file that is not JSON is refused the same way
+    const notJson = path.join(root, "not-json.json");
+    fs.writeFileSync(notJson, "{ not json");
+    refused(runClipLook(["sheet", "--clip", clip, "--spec", notJson, "--item", "clip-a", "--out", out]), "spec-invalid");
+    expect(fs.readdirSync(out)).toEqual([]);
+  });
+
+  ffTest("(1) an --item that is not a clips[] id of the spec refuses usage", () => {
+    const root = tmp("no-item");
+    const clip = path.join(root, "clip.mp4");
+    ff(["-f", "lavfi", "-i", "color=c=0x008080:s=240x400:r=10:d=3", "-c:v", "libx264", "-pix_fmt", "yuv420p", clip]);
+    const out = newOut();
+    const r = runClipLook(["sheet", "--clip", clip, "--spec", theSpec(), "--item", "still-clip-a", "--out", out]);
+    refused(r, "usage");
+    expect(fs.readdirSync(out)).toEqual([]);
+  });
+
+  test("(1) no system ffmpeg refuses ffmpeg-missing and writes nothing", () => {
+    const before = contactSheet.hasSystemFfmpeg();
+    const mock = jest.spyOn(contactSheet, "hasSystemFfmpeg").mockReturnValue(false);
+    try {
+      const root = tmp("no-ffmpeg");
+      const out = path.join(root, "look");
+      fs.mkdirSync(out);
+      const r = runClipLook(["sheet", "--clip", path.join(root, "clip.mp4"), "--spec", theSpec(), "--item", "clip-a", "--out", out]);
+      refused(r, "ffmpeg-missing");
+      expect(fs.readdirSync(out)).toEqual([]);
+    } finally {
+      mock.mockRestore();
+    }
+    expect(contactSheet.hasSystemFfmpeg()).toBe(before);
+  });
+
+  ffTest("(1) the sidecar of an item with no car holds cars: []", () => {
+    const s = sheetOnce("clip-b");
+    expect(s.sidecar.item).toBe("clip-b");
+    expect(s.sidecar.cars).toEqual([]);
+  });
+});
+
+// ── (3) the door replay ──────────────────────────────────────────────────────────────────
+
+describe("a71 replay", () => {
+  ffTest("a71 replay: a door that touches mid clip shows on the sheet", () => {
+    const root = tmp("replay");
+    const clip = path.join(root, "replay.mp4");
+    // one flat colour for 4 s at 10 fps, a block of a second colour from 1.5 s up to (not including) 2.2 s:
+    // a made-up stand-in for the door that swung into the next car mid clip
+    ff([
+      "-f",
+      "lavfi",
+      "-i",
+      "color=c=0x0000FF:s=240x400:r=10:d=4",
+      "-vf",
+      "drawbox=x=72:y=152:w=96:h=96:color=0xFF0000:t=fill:enable='gte(t,1.5)*lt(t,2.2)'",
+      "-c:v",
+      "libx264",
+      "-pix_fmt",
+      "yuv420p",
+      clip,
+    ]);
+    const spec = writeJson(path.join(root, "film-spec.json"), filmSpec());
+    const out = path.join(root, "out");
+    fs.mkdirSync(out);
+    const r = runClipLook(["sheet", "--clip", clip, "--spec", spec, "--item", "clip-a", "--out", out]);
+    expect(r.err).toBe("");
+    expect(r.code).toBe(0);
+    const shaOf = sha(fs.readFileSync(clip));
+    const sidecar = JSON.parse(fs.readFileSync(path.join(out, `${shaOf}.clipsheet.json`), "utf8")) as Any;
+    const times: number[] = sidecar.frame_times;
+    expect(sidecar.fps).toBe(10);
+    expect(times.length).toBeGreaterThanOrEqual(9); // 4 s at 10 fps: L 3.9 s, no gap above 0.5 s
+    // the frame a time shows: the first frame at or after it, frame k at k / 10 s; the block is on frames 15 to 21
+    const showsBlock = (timeS: number): boolean => {
+      const k = Math.ceil(timeS * 10 - 1e-6);
+      return k >= 15 && k <= 21;
+    };
+    expect(times.filter(showsBlock).length).toBeGreaterThanOrEqual(2);
+    expect(showsBlock(times[0])).toBe(false);
+    expect(showsBlock(times[times.length - 1])).toBe(false);
+
+    const framesDir = path.join(out, `${shaOf}.frames`);
+    const names = fs.readdirSync(framesDir).sort();
+    expect(names).toHaveLength(times.length);
+    const redPixels = (buf: Buffer, region: { sx: number; sy: number; sw: number; sh: number }): number => countMatching(decodePng(buf), region, isRed);
+    const counts = names.map((n, i) => {
+      const c = redPixels(fs.readFileSync(path.join(framesDir, n)), { sx: 0, sy: 0, sw: 1, sh: 1 });
+      // a frame with the block holds a good part of its 96x96; a frame without it holds next to none
+      expect([times[i], c > (96 * 96) / 2]).toEqual([times[i], showsBlock(times[i])]);
+      return c;
+    });
+    expect(counts[0]).toBeLessThan(50);
+    expect(counts[counts.length - 1]).toBeLessThan(50);
+
+    const sheet = decodePng(fs.readFileSync(path.join(out, `${shaOf}.sheet.png`)));
+    const { cols, rows } = sheetGrid(times.length);
+    expect([sheet.width, sheet.height]).toEqual([cols * SHEET_TILE_WIDTH, rows * sidecar.tile.height]);
+    const tileRed = (i: number): number => redPixels(fs.readFileSync(path.join(out, `${shaOf}.sheet.png`)), { sx: (i % cols) / cols, sy: Math.floor(i / cols) / rows, sw: 1 / cols, sh: 1 / rows });
+    for (let i = 0; i < times.length; i++) {
+      const c = tileRed(i);
+      expect([times[i], c > 8000]).toEqual([times[i], showsBlock(times[i])]);
+    }
+    // the tile in the middle of the clip holds the block colour; the first and the last tile do not
+    const middle = times.findIndex((t) => t >= 1.5 && t < 2.2);
+    expect(middle).toBeGreaterThan(0);
+    expect(middle).toBeLessThan(times.length - 1);
+  });
+});
+
+// ── (4) the ack verb ─────────────────────────────────────────────────────────────────────
+
+describe("clip:look ack", () => {
+  ffTest("(4) ack after sheet with yes on C1, C2, C4, C5 exits 0 and writes the record with the sheet fields, the version, the answers, by and time", () => {
+    const s = sheetOnce("clip-a");
+    const out = freshOut(s);
+    const r = ack(s, out, YES_ALL);
+    expect(r.err).toBe("");
+    expect(r.code).toBe(0);
+    const file = path.join(out, `${s.sha}.cliplook.json`);
+    // the line names the record (the out folder is printed as its real path)
+    expect(r.out.startsWith("clip-look: wrote ")).toBe(true);
+    expect(r.out).toContain(`${s.sha}.cliplook.json`);
+    expect(r.out).toContain(`clip-sha256=${s.sha}`);
+    const rec = JSON.parse(fs.readFileSync(file, "utf8")) as Any;
+    expect(rec.schema).toBe(CLIP_LOOK_SCHEMA);
+    expect(rec.clip_sha256).toBe(s.sha);
+    for (const k of ["duration_s", "fps", "frame_times", "frame_sha256", "item", "cars"]) {
+      expect(rec[k]).toEqual(s.sidecar[k]);
+    }
+    expect(rec.checklist_version).toBe(CLIP_CHECKLIST_VERSION);
+    expect(rec.answers).toEqual(YES_ALL);
+    expect(rec.waived).toEqual([]);
+    expect(rec.by).toBe("made-up-looker");
+    expect(new Date(rec.time).toISOString()).toBe(rec.time);
+    expect(fs.readdirSync(out).sort()).toEqual([`${s.sha}.cliplook.json`, `${s.sha}.clipsheet.json`]);
+  });
+
+  ffTest("(4) no clipsheet.json for the clip sha256 in --out refuses sheet-missing", () => {
+    const s = sheetOnce("clip-a");
+    const out = tmp("ack-no-sheet");
+    const r = ack(s, out, YES_ALL);
+    refused(r, "sheet-missing");
+    expect(fs.readdirSync(out)).toEqual([]);
+  });
+
+  ffTest("(4) a clipsheet.json made for another item refuses sheet-missing", () => {
+    const s = sheetOnce("clip-a");
+    const out = freshOut(s);
+    const r = ack(s, out, YES_ALL, [], { "--item": "clip-b" });
+    refused(r, "sheet-missing");
+    onlySidecar(s, out);
+  });
+
+  ffTest("(4) a clipsheet.json made for the item with other cars than the spec gives it now refuses sheet-missing", () => {
+    const s = sheetOnce("clip-a");
+    const out = freshOut(s);
+    const other = filmSpec();
+    other.clips[0] = { ...other.clips[1], id: "clip-a", start_still: "still-clip-a" }; // clip-a now shows no car
+    expect(checkFilmSpec(other)).toEqual([]);
+    const spec = writeJson(path.join(s.root, "film-spec-no-car.json"), other);
+    const r = ack(s, out, YES_ALL, [], { "--spec": spec });
+    refused(r, "sheet-missing");
+    onlySidecar(s, out);
+  });
+
+  ffTest("(4) an answers file that is not JSON refuses usage", () => {
+    const s = sheetOnce("clip-a");
+    const out = freshOut(s);
+    refused(ack(s, out, "{ not json"), "usage");
+    onlySidecar(s, out);
+  });
+
+  ffTest("(4) an answers file that is not an object refuses usage", () => {
+    const s = sheetOnce("clip-a");
+    const out = freshOut(s);
+    refused(ack(s, out, ["yes", "yes", "yes", "yes"]), "usage");
+    onlySidecar(s, out);
+  });
+
+  ffTest("(4) an answers file that holds a value that is not a string refuses usage", () => {
+    const s = sheetOnce("clip-a");
+    const out = freshOut(s);
+    refused(ack(s, out, { ...YES_ALL, C1: true }), "usage");
+    onlySidecar(s, out);
+  });
+
+  ffTest("(4) --by absent refuses usage", () => {
+    const s = sheetOnce("clip-a");
+    const out = freshOut(s);
+    refused(ack(s, out, YES_ALL, [], {}, ["--by"]), "usage");
+    onlySidecar(s, out);
+  });
+
+  ffTest("(4) --by blank refuses usage", () => {
+    const s = sheetOnce("clip-a");
+    const out = freshOut(s);
+    refused(ack(s, out, YES_ALL, [], { "--by": "   " }), "usage");
+    onlySidecar(s, out);
+  });
+
+  /** The ack cases that refuse look-not-passed for the line named: [the case, the answers, the extra flags, the line]. */
+  const NOT_PASSED: [string, unknown, string[], string][] = [
+    ["a no", { ...YES_ALL, C1: "no" }, [], "C1"],
+    ["a blank", { ...YES_ALL, C2: "  " }, [], "C2"],
+    ["a missing line", { C1: "yes", C2: "yes", C4: "yes" }, [], "C5"],
+    ["an unknown line id", { ...YES_ALL, C3: "yes" }, [], "C3"],
+    ["na on C4", { ...YES_ALL, C4: "na" }, [], "C4"],
+    ["na on C1 for an item with a car", { ...YES_ALL, C1: "na" }, [], "C1"],
+    ["na on C2 for an item with a car", { ...YES_ALL, C2: "na" }, [], "C2"],
+    ["na on C5 for an item with a car", { ...YES_ALL, C5: "na" }, [], "C5"],
+    ["waived with no --waive for the line", { ...YES_ALL, C4: "waived" }, [], "C4"],
+    ["a --waive with no --reason", { ...YES_ALL, C4: "waived" }, ["--waive", "C4"], "C4"],
+    ["a --waive with a blank --reason", { ...YES_ALL, C4: "waived" }, ["--waive", "C4", "--reason", " "], "C4"],
+    ["a --waive for a line not answered waived", YES_ALL, ["--waive", "C4", "--reason", "made-up reason"], "C4"],
+  ];
+  for (const [named, answers, extra, line] of NOT_PASSED) {
+    ffTest(`(4) ${named} refuses look-not-passed naming ${line}, and writes no record`, () => {
+      const s = sheetOnce("clip-a");
+      const out = freshOut(s);
+      const r = ack(s, out, answers, extra);
+      refused(r, "look-not-passed");
+      expect(r.err).toContain(`line ${line}`);
+      onlySidecar(s, out);
+    });
+  }
+
+  ffTest("(4) na on C1, C2, C5 for an item with cars: [] passes", () => {
+    const s = sheetOnce("clip-b");
+    expect(s.sidecar.cars).toEqual([]);
+    const out = freshOut(s);
+    const r = ack(s, out, NA_CAR);
+    expect(r.err).toBe("");
+    expect(r.code).toBe(0);
+    const rec = JSON.parse(fs.readFileSync(path.join(out, `${s.sha}.cliplook.json`), "utf8")) as Any;
+    expect(rec.answers).toEqual(NA_CAR);
+    expect(rec.cars).toEqual([]);
+  });
+
+  ffTest("(4) --waive C4 --reason <text> with waived on C4 passes; the record holds the line, by and reason", () => {
+    const s = sheetOnce("clip-a");
+    const out = freshOut(s);
+    const r = ack(s, out, { ...YES_ALL, C4: "waived" }, ["--waive", "C4", "--reason", "made-up text on screen, accepted"]);
+    expect(r.err).toBe("");
+    expect(r.code).toBe(0);
+    const rec = JSON.parse(fs.readFileSync(path.join(out, `${s.sha}.cliplook.json`), "utf8")) as Any;
+    expect(rec.answers).toEqual({ ...YES_ALL, C4: "waived" });
+    expect(rec.waived).toEqual([{ line: "C4", by: "made-up-looker", reason: "made-up text on screen, accepted" }]);
+    // the record the ack wrote passes the verdict of the gate
+    expect(checkClipLook(out, s.sha)).toEqual({ state: "ok", version: CLIP_CHECKLIST_VERSION });
+  });
+});
+
+// ── the refusal text of the gate ─────────────────────────────────────────────────────────
+
+describe("clip:look refusal text", () => {
+  test("the refusal names the source id and its sha256, and the code of the verdict", () => {
+    const missing = clipLookRefusal("ai", "ab".repeat(32), { state: "missing", detail: "no look folder was named" });
+    expect(missing?.code).toBe("clip-not-looked");
+    expect(missing?.detail).toContain(`source ai sha256=${"ab".repeat(32)}`);
+    const stale = clipLookRefusal("ai", "ab".repeat(32), { state: "stale", recordVersion: "000000000000" });
+    expect(stale?.code).toBe("clip-look-stale");
+    expect(stale?.detail).toContain("000000000000");
+    expect(clipLookRefusal("ai", "ab".repeat(32), { state: "ok", version: CLIP_CHECKLIST_VERSION })).toBeNull();
+  });
+});

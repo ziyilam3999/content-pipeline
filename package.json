@@ -63,6 +63,7 @@
     "eyeball:sheet": "tsx tools/eyeball-sheet.ts",
     "eyeball:ack": "tsx tools/eyeball-ack.ts",
     "clip:edit": "tsx tools/clipEdit.ts",
+    "clip:look": "tsx tools/clipLook.ts",
     "video:gen": "tsx tools/videogen.ts",
     "video:tryout": "tsx tools/runwayTryout.ts",
     "runway:audio": "tsx tools/runwayAudio.ts",
