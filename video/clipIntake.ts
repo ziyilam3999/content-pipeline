@@ -197,7 +197,7 @@ function sha256Streamed(filePath: string): string {
 }
 
 /** Does this real path sit inside a repo — a .git entry, or a package.json named content-pipeline, here or in any parent? */
-function pathInsideRepo(start: string): boolean {
+export function pathInsideRepo(start: string): boolean {
   let dir = start;
   for (;;) {
     if (fs.existsSync(path.join(dir, ".git"))) return true;

@@ -161,6 +161,23 @@ Not tested live. Nothing here was sent to Runway yet.
   2026-11-30 UTC (20% off) and 15.7 list from 2026-12-01; the plan keeps 15.7, so the estimate
   and the cap check over-state the charge by about 25% this week.
 
+## Look record (A69)
+
+A `--live` run from a still asks for the still's look record before it reads the key.
+
+- Flag: `--look <dir>`, the folder `npm run still:look -- ack` writes to. The first still
+  (`--still`) needs a passing record for its sha256, and with `--last-still` the last still
+  needs its own.
+- No `--look`, no record, or a record that does not pass on content refuses with
+  `still-not-looked`; a record of another checklist version refuses with `look-stale`. Both
+  come before the key read: no attempt line, no call, the spend record as it was.
+- A `text_to_video` clip needs no record.
+- Dry run prints one line per still: `runway: look still-sha256=<sha> ok|missing|stale`
+  (with `--last-still` also `runway: look last-still-sha256=<sha> ...`).
+- The attempt line holds `sent.look_version`, the checklist version of the record that let
+  the still through, beside `sent.image_sha256`.
+- The six lines and the answers: `docs/getspace-still-look.md`.
+
 ## Spend cap
 
 There is one cap, USD 46, over the whole spend record.

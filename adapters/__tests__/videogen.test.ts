@@ -13,6 +13,7 @@ import * as path from "path";
 import type { CliResult, NetCall, VideoCaller, VideoGenDeps } from "../videogen";
 
 type VG = typeof import("../videogen");
+type SL = typeof import("../stillLook");
 
 // ── no-network fence, installed before the module under test is loaded ──────────────────
 
@@ -24,6 +25,7 @@ const realFetch = globalThis.fetch;
 }) as typeof fetch;
 
 let vg: VG;
+let sl: SL;
 
 // the Keychain lookup is faked at the module level: the builtin's execFileSync
 // property is non-configurable, so jest.mock replaces the module the adapter sees
@@ -56,6 +58,7 @@ jest.mock("fs", () => {
 beforeAll(() => {
   jest.isolateModules(() => {
     vg = require("../videogen");
+    sl = require("../stillLook");
   });
 });
 afterAll(() => {
@@ -86,10 +89,22 @@ function mkTmp(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "a48-vg-test-"));
 }
 
+// ── A69: the look record ────────────────────────────────────────────────────────────────
+
+// One look folder for this file. writePng writes an image AND acks its passing look record
+// there, so a live image case has the record the gate asks for; makeCtx passes it as --look
+// (o.look set to "" sends no --look, set to a folder sends that one).
+const A69_TMP = mkTmp();
+const LOOK_DIR = path.join(A69_TMP, "look");
+fs.mkdirSync(LOOK_DIR);
+const YES_ANSWERS = path.join(A69_TMP, "yes-answers.json");
+fs.writeFileSync(YES_ANSWERS, JSON.stringify({ S1: "yes", S2: "yes", S3: "yes", S4: "yes", S5: "yes", S6: "yes" }));
+
 interface ArgsOpts {
   prompt?: string;
   firstFrame?: string;
   refs?: string[];
+  look?: string;
   model?: string;
   seconds?: string;
   resolution?: string;
@@ -128,6 +143,7 @@ function makeCtx(promptText = SAFE_PROMPT): Ctx {
       "--ledger", o.ledger ?? ledger,
       "--ceiling-usd", o.ceiling ?? "1",
     ];
+    if (o.look !== "") full.push("--look", o.look ?? LOOK_DIR);
     if (o.timeout) full.push("--timeout-seconds", o.timeout);
     if (o.firstFrame) full.push("--first-frame", o.firstFrame);
     for (const r of o.refs ?? []) full.push("--ref", r);
@@ -146,9 +162,12 @@ function makeCtx(promptText = SAFE_PROMPT): Ctx {
   return { tmp, promptFile, out, ledger, args };
 }
 
+/** Write an image; its passing look record lands in LOOK_DIR too. */
 function writePng(dir: string, name = "frame.png", bytes = PNG_BYTES): string {
   const p = path.join(dir, name);
   fs.writeFileSync(p, bytes);
+  const ack = sl.parseAckArgs(["ack", "--still", p, "--scene", "car", "--answers", YES_ANSWERS, "--by", "made-up-looker-a69", "--out", LOOK_DIR]);
+  expect(sl.ackLook(ack).code).toBe(0);
   return p;
 }
 
@@ -1689,5 +1708,150 @@ describe("27 one spend cap", () => {
         expect(readBytes(ctx.ledger)).toEqual(before);
       }
     }
+  });
+});
+
+// ── (A69) the look gate: a paid clip from an image needs the image's passing look record ──
+
+describe("a69 look gate", () => {
+  const FRAME = Buffer.concat([PNG_BYTES, Buffer.from("a69-first-frame")]);
+  const REF_A = Buffer.concat([PNG_BYTES, Buffer.from("a69-ref-a")]);
+  const REF_B = Buffer.concat([PNG_BYTES, Buffer.from("a69-ref-b")]);
+  const REF_UNLOOKED = Buffer.concat([PNG_BYTES, Buffer.from("a69-ref-never-acked")]); // no case acks this one
+  const NONE = ""; // no --look flag
+
+  /** An image with NO look record (written plain, not through writePng). */
+  function plainImage(dir: string, name: string, bytes: Buffer): string {
+    const p = path.join(dir, name);
+    fs.writeFileSync(p, bytes);
+    return p;
+  }
+
+  /** A look record written by hand, with the given keys in place of the passing ones. */
+  function handRecord(dir: string, s: string, over: Record<string, unknown>): void {
+    fs.writeFileSync(
+      path.join(dir, `${s}.look.json`),
+      JSON.stringify({
+        schema: "still-look/1",
+        still_sha256: s,
+        checklist_version: sl.LOOK_CHECKLIST_VERSION,
+        scene: "car",
+        answers: { S1: "yes", S2: "yes", S3: "yes", S4: "yes", S5: "yes", S6: "yes" },
+        waived: [],
+        by: "made-up-looker",
+        time: "2026-12-03T00:00:00.000Z",
+        ...over,
+      }),
+    );
+  }
+
+  interface Live {
+    ctx: Ctx;
+    before: Buffer;
+    fake: FakeCaller;
+    keyReader: jest.Mock<string, []>;
+    r: CliResult;
+  }
+
+  /** A --live run on a spend record that already holds one line. */
+  async function liveRun(o: ArgsOpts, look: string): Promise<Live> {
+    const ctx = makeCtx();
+    fs.writeFileSync(ctx.ledger, '{"cost_usd":0.01,"service":"gemini-omni"}\n');
+    const before = readBytes(ctx.ledger) as Buffer; // the line just written
+    const fake = new FakeCaller();
+    fake.gen = async () => okReply();
+    const keyReader = jest.fn(() => KEY);
+    const r = await run(live(ctx, { ...o, look }), fake, keyReader);
+    return { ctx, before, fake, keyReader, r };
+  }
+
+  /** The refusal of the gate: exit 2, one stderr line starting with the code and naming the
+   *  sha; no key read, no lock, no call, the spend record as it was, nothing in --out. */
+  async function expectLookRefusal(h: Live, code: string, shaOf: string): Promise<void> {
+    expect(h.r.code).toBe(2);
+    expect(h.r.out).toBe("");
+    expect(h.r.err.startsWith(`${code} `)).toBe(true);
+    expect(h.r.err.trim().split("\n").length).toBe(1);
+    expect(h.r.err).toContain(shaOf);
+    expect(h.keyReader).toHaveBeenCalledTimes(0);
+    expect(h.fake.calls.length).toBe(0);
+    expect(readBytes(h.ctx.ledger)).toEqual(h.before);
+    expect(fs.existsSync(`${h.ctx.ledger}.lock`)).toBe(false);
+    expect(fs.readdirSync(h.ctx.out).length).toBe(0);
+  }
+
+  it("7 first-frame unlooked: no --look refuses still-not-looked naming the image's sha256; 0 key reads, no lock, the spend record as it was, 0 calls", async () => {
+    const ff = plainImage(mkTmp(), "frame.png", FRAME);
+    await expectLookRefusal(await liveRun({ firstFrame: ff }, NONE), "still-not-looked", sha(FRAME));
+  });
+
+  it("7 first-frame with an empty look folder refuses the same way", async () => {
+    const ff = plainImage(mkTmp(), "frame.png", FRAME);
+    await expectLookRefusal(await liveRun({ firstFrame: ff }, mkTmp()), "still-not-looked", sha(FRAME));
+  });
+
+  it("7 a hand record with a no in its answers does not pass; one of another checklist version refuses look-stale", async () => {
+    const ff = plainImage(mkTmp(), "frame.png", FRAME);
+    const no = mkTmp();
+    handRecord(no, sha(FRAME), { answers: { S1: "yes", S2: "yes", S3: "yes", S4: "no", S5: "yes", S6: "yes" } });
+    await expectLookRefusal(await liveRun({ firstFrame: ff }, no), "still-not-looked", sha(FRAME));
+    const stale = mkTmp();
+    handRecord(stale, sha(FRAME), { checklist_version: "000000000000" });
+    await expectLookRefusal(await liveRun({ firstFrame: ff }, stale), "look-stale", sha(FRAME));
+  });
+
+  it("7 one of two refs unlooked: refuses still-not-looked naming that ref's sha256", async () => {
+    const dir = mkTmp();
+    const ff = writePng(dir, "frame.png", FRAME); // looked
+    const refA = writePng(dir, "ref-a.png", REF_A); // looked
+    const refB = plainImage(dir, "ref-b.png", REF_UNLOOKED); // not looked
+    const h = await liveRun({ firstFrame: ff, refs: [refA, refB] }, LOOK_DIR);
+    await expectLookRefusal(h, "still-not-looked", sha(REF_UNLOOKED));
+  });
+
+  it("7 both looked: with a passing record for each image the call goes out (1 call)", async () => {
+    const dir = mkTmp();
+    const ff = writePng(dir, "frame.png", FRAME);
+    const refA = writePng(dir, "ref-a.png", REF_A);
+    const refB = writePng(dir, "ref-b.png", REF_B);
+    const h = await liveRun({ firstFrame: ff, refs: [refA, refB] }, LOOK_DIR);
+    expect(h.r.code).toBe(0);
+    expect(h.keyReader).toHaveBeenCalledTimes(1);
+    expect(h.fake.generateCount).toBe(1);
+    expect(h.fake.calls.length).toBe(1);
+    const body = JSON.parse(h.fake.calls[0].body as string) as { input: unknown[] };
+    expect(body.input.length).toBe(4); // three images, then the text
+    const lines = ledgerLines(h.ctx.ledger);
+    expect(lines.length).toBe(3); // the line that was there, one attempt, one outcome
+    expect((lines[1].sent as Record<string, unknown>).image_sha256).toEqual([sha(FRAME), sha(REF_A), sha(REF_B)]);
+  });
+
+  it("7 no image: a --live run with no --look sends 1 call", async () => {
+    const h = await liveRun({}, NONE);
+    expect(h.r.code).toBe(0);
+    expect(h.keyReader).toHaveBeenCalledTimes(1);
+    expect(h.fake.generateCount).toBe(1);
+  });
+
+  it("7 the dry run prints one look line per image, ok or missing, and exits 0", async () => {
+    const dir = mkTmp();
+    const ff = writePng(dir, "frame.png", FRAME);
+    const refB = plainImage(dir, "ref-b.png", REF_UNLOOKED);
+    const ctx = makeCtx();
+    const fake = new FakeCaller();
+    const keyReader = jest.fn(() => KEY);
+    const r = await run(ctx.args({ firstFrame: ff, refs: [refB] }), fake, keyReader);
+    expect(r.code).toBe(0);
+    expect(r.out.split("\n").filter((l) => l.startsWith("video-gen: look "))).toEqual([
+      `video-gen: look role=first-frame still-sha256=${sha(FRAME)} ok`,
+      `video-gen: look role=ref still-sha256=${sha(REF_UNLOOKED)} missing`,
+    ]);
+    expect(keyReader).not.toHaveBeenCalled();
+    expect(fake.calls.length).toBe(0);
+    expect(readBytes(ctx.ledger)).toBeNull();
+    const noImage = makeCtx();
+    const r2 = await run(noImage.args({ look: NONE }), new FakeCaller());
+    expect(r2.code).toBe(0);
+    expect(r2.out).not.toContain("video-gen: look ");
   });
 });
