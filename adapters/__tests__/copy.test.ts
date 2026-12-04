@@ -26,7 +26,7 @@ const cleanJson = JSON.stringify({
 });
 
 describe("writeCopy adapter (injected fake caller)", () => {
-  it("maps the parsed JSON into a CopyResult and reports the injected path", async () => {
+  it("maps the parsed JSON into a CopyResult", async () => {
     const caller: RawCaller = async () => cleanJson;
     const out = await writeCopy(spec(), { caller });
 
