@@ -104,8 +104,9 @@ shows none.
 ## Budget
 
 - `budget.ledger` — the name of the spend file: a file name or a relative path with no `..` part
-  and no tilde at the start. It is read against the folder of the spec by a later ticket, so a
-  home path cannot sit in a spec.
+  and no tilde at the start. It is read against the folder of the spec by the spec check of the
+  paid tools and of `film:budget room` (`docs/film-budget.md`), so a home path cannot sit in a
+  spec.
 - `budget.cap_usd` — a number above 0, at most `PAID_SPEND_CAP_USD` of `adapters/videogen.ts`.
 - `budget.reserve_usd` — a number from 0.
 - `price_usd` of a still or a clip — a number from 0.

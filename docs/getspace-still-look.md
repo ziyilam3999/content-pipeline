@@ -207,12 +207,14 @@ record.
 
 - The look is by a person, from pictures: nothing here judges a face, a bay or a pillar by
   machine. The reference pictures on the sheet are what S7, S8 and S9 are answered against.
-- The paid commands hold no film spec, so they take the place and the people of a record as
-  they are written: a hand-written record can lie about place and people. The sheet and the ack
-  are the record's way in.
-- `video:tryout`, `video:gen` and `clip:edit` hold no film spec, so they do not compare a
-  record's `place_ref_sha256` or `cast_ref_sha256` with the current reference: a re-made
-  reference still means each still and clip of that place or person is looked again.
+- `clip:edit` and the look tools read no film spec. The place and the people of a record are
+  taken as they are written, also by `video:tryout` and `video:gen`, which read the spec for
+  the spend check only: a hand-written record can lie about place and people. The sheet and
+  the ack are the record's way in.
+- `video:tryout` and `video:gen` take the film spec for the spend check only
+  (`docs/film-budget.md`) and still do not compare a record's `place_ref_sha256` or
+  `cast_ref_sha256` with the current reference: a re-made reference still means each still and
+  clip of that place or person is looked again. `clip:edit` holds no film spec.
 - The sheets follow the spec's lists, not faces: a person the picture shows but `people` leaves
   out gets no row on the cast sheet (the S8 or C6 answer is the guard).
 - A reference still is tied by the sha256 of its one passing record. Ack the reference still

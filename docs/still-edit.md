@@ -14,6 +14,9 @@ default; `--live` sends at most one POST, to the plan's model, at
 - `--out <dir>` / `--ledger <file>` — where the image and the spend lines go (outside the repo, or in its `out/`).
 - `--ceiling-usd <n>` — a ceiling on the total of the spend record for this run, at most 50
   (see Spend cap).
+- `--spec <file>` — the film spec of the video (A69): a `--live` run needs it and refuses while
+  the spec fails, `--ledger` is not the spend file its `budget.ledger` names, or `--ceiling-usd`
+  is above its `budget.cap_usd`; a dry run goes without it (`docs/film-budget.md`).
 - `--in <png or jpeg>` — the still to edit; PNG or JPEG by its first bytes, at most 8 MB (a guess), no symlink.
 - `--timeout-seconds <n>` — the call limit (default 120). `--live` — send the one call.
 

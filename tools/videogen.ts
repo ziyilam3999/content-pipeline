@@ -5,6 +5,7 @@
  *   [--first-frame <file>] [--ref <file>]...).
  * A --live run that sends an image needs --look <dir>, the folder of the look records
  * (npm run still:look), with a passing record of each image (A69).
+ * A --live run needs --spec <file>, the film spec of the video (A69); a dry run goes without it.
  */
 import { runVideoGen } from "../adapters/videogen";
 
