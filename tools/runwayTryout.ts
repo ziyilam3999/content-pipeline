@@ -16,6 +16,7 @@
  *     still refuses until each still sent has a passing record there (A69)
  *   --timeout-seconds <n> — the limit of each call and of the poll (default 900)
  *   --live — send the one call (needs --clip)
+ *   --spec <file> — the film spec of the video (A69); a --live run needs it, a dry run goes without
  * Dry run is the default: it reads no key, sends nothing and writes nothing.
  */
 import { runRunwayTryout } from "../adapters/runway";

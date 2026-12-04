@@ -12,6 +12,7 @@
  *   --in <png or jpeg> — the still to edit; with it the call is an edit, without it text to image
  *   --timeout-seconds <n> — the limit of the call (default 120)
  *   --live — send the one call
+ *   --spec <file> — the film spec of the video (A69); a --live run needs it, a dry run goes without
  * Dry run is the default: it reads no key, sends nothing and writes nothing.
  */
 import { runStillEdit } from "../adapters/stillEdit";

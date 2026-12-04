@@ -24,6 +24,11 @@
  * USD 0.01 - the attempt estimate); C and its limits: see the cost rule in liveRun). The
  * cap is the one of videogen.ts: --ceiling-usd is a ceiling on the total of the spend record,
  * at most PAID_SPEND_CAP_USD, and readLedgerTotal counts every line, whatever tool wrote it.
+ *
+ * The spec check (A69): a --live run takes --spec <film spec file> and refuses before the
+ * build step while the spec fails, --ledger is not the file its budget.ledger names, or
+ * --ceiling-usd is above its budget.cap_usd (adapters/filmBudget.ts). The spec is read for
+ * the spend check only: the place and cast references of a look record are not compared.
  */
 
 import { randomUUID } from "crypto";
@@ -32,6 +37,7 @@ import { execFileSync } from "child_process";
 import * as fs from "fs";
 import * as path from "path";
 
+import { checkPaidSpec, filmSpecLine, SpecBudget } from "./filmBudget";
 import {
   CallTimeout,
   checkFolder,
@@ -341,7 +347,7 @@ export function readStill(file: string, label = "still image"): StillImage {
 
 // ── args ───────────────────────────────────────────────────────────────────────────────
 
-const VALUE_FLAGS = new Set(["--plan", "--ledger", "--out", "--ceiling-usd", "--clip", "--still", "--last-still", "--look", "--timeout-seconds"]);
+const VALUE_FLAGS = new Set(["--plan", "--ledger", "--out", "--ceiling-usd", "--clip", "--still", "--last-still", "--look", "--timeout-seconds", "--spec"]);
 const CEILING_RE = /^(?:\d+(?:\.\d+)?|\.\d+)$/; // a plain number: no sign, exponent or separators
 
 export interface RunwayArgs {
@@ -355,6 +361,8 @@ export interface RunwayArgs {
   look?: string; // the folder of the look records (A69)
   timeoutSeconds: number;
   live: boolean;
+  /** The film spec file (A69): asked for by a --live run. */
+  spec?: string;
 }
 
 export function parseRunwayArgs(argv: string[]): RunwayArgs {
@@ -401,6 +409,7 @@ export function parseRunwayArgs(argv: string[]): RunwayArgs {
     look: vals["--look"],
     timeoutSeconds,
     live,
+    spec: vals["--spec"],
   };
 }
 
@@ -824,7 +833,7 @@ function clipLine(c: RunwayClip, still?: StillImage, lastStill?: StillImage): st
   );
 }
 
-function dryRunOutput(b: RunwayBuilt): string {
+function dryRunOutput(b: RunwayBuilt, spec?: SpecBudget): string {
   const clips = b.clip ? [b.clip] : b.plan.clips;
   const plannedMicro = b.clip ? b.clip.estimateMicro : b.plan.totalMicro;
   const roomMicro = usdToMicro(b.ceilingUsd) - b.spentMicro;
@@ -835,6 +844,8 @@ function dryRunOutput(b: RunwayBuilt): string {
     `runway: total clips=${clips.length} usd=${formatUsdMicro(plannedMicro)}`,
     `runway: spend group=all spent usd=${formatUsdMicro(b.spentMicro)} ceiling=${b.ceilingUsd}` +
       ` room usd=${formatUsdMicroDown(roomMicro)} room-after usd=${formatUsdMicroDown(roomMicro - plannedMicro)}`,
+    // with --spec the last line names the spec (A69)
+    ...(spec ? [filmSpecLine("runway", spec)] : []),
   ];
   return `${lines.join("\n")}\n`;
 }
@@ -843,8 +854,10 @@ function dryRunOutput(b: RunwayBuilt): string {
 export async function runRunwayTryout(argv: string[], deps?: RunwayDeps): Promise<CliResult> {
   try {
     const a = parseRunwayArgs(argv);
+    // the spec check (A69): after the parse, before the build step
+    const spec = checkPaidSpec(a.spec, a.ledger, a.ceilingUsd, a.live);
     const b = buildRun(a, deps?.lookLines);
-    if (!a.live) return { code: 0, out: dryRunOutput(b), err: "" };
+    if (!a.live) return { code: 0, out: dryRunOutput(b, spec), err: "" };
     return await liveRun(a, b, deps);
   } catch (e) {
     if (e instanceof Refusal) return { code: 2, out: "", err: `${e.message}\n` };

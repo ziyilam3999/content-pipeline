@@ -15,6 +15,7 @@
  * Optional:
  *   --timeout-seconds <n> — the limit of each call and of the poll (default 900)
  *   --live — send the one request
+ *   --spec <file> — the film spec of the video (A69); a --live run needs it, a dry run goes without
  * Dry run is the default: it reads no key, sends nothing and writes nothing.
  */
 import { runRunwayAudio } from "../adapters/runwayAudio";

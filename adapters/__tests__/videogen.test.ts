@@ -139,6 +139,8 @@ interface ArgsOpts {
   timeout?: string;
   extra?: string[];
   drop?: string[];
+  /** A69: a spec file sends that one; false sends none; unset adds the spec of a --live run (specFlags). */
+  spec?: string | false;
 }
 
 interface Ctx {
@@ -171,6 +173,7 @@ function makeCtx(promptText = SAFE_PROMPT): Ctx {
     if (o.timeout) full.push("--timeout-seconds", o.timeout);
     if (o.firstFrame) full.push("--first-frame", o.firstFrame);
     for (const r of o.refs ?? []) full.push("--ref", r);
+    if (o.spec) full.push("--spec", o.spec);
     full.push(...(o.extra ?? []));
     const drop = new Set(o.drop ?? []);
     const res: string[] = [];
@@ -181,9 +184,55 @@ function makeCtx(promptText = SAFE_PROMPT): Ctx {
       }
       res.push(full[i]);
     }
+    // A69: a --live run needs its film spec; a dry run without one prints what it printed before
+    if (o.spec === undefined && res.includes("--live") && !res.includes("--spec")) {
+      res.push(...specFlags(tmp, o.ledger ?? ledger, o.ceiling ?? "1"));
+    }
     return res;
   };
   return { tmp, promptFile, out, ledger, args };
+}
+
+// ── A69: the film spec of a --live run ──────────────────────────────────────────────────
+
+const REPO_ROOT = path.resolve(__dirname, "..", "..");
+const GOOD_SPEC = path.join(REPO_ROOT, "fixtures", "film-spec", "good.json");
+
+/** Is this real folder inside this repo's tree? */
+function inRepo(realDir: string): boolean {
+  const rel = path.relative(fs.realpathSync(REPO_ROOT), realDir);
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
+/** The fixture spec with another ledger name and cap. */
+function specJson(ledger: string, cap: number): Record<string, unknown> {
+  const spec = JSON.parse(fs.readFileSync(GOOD_SPEC, "utf8")) as { budget: { ledger: string; cap_usd: number } };
+  spec.budget.ledger = ledger;
+  spec.budget.cap_usd = cap;
+  return spec;
+}
+
+/**
+ * The --spec flags of a --live run. The spec is written beside the case's spend file, or in
+ * the case's temp folder when the folder of that file does not exist; its budget.ledger
+ * names that file and its cap is at least the case's ceiling. A spend file that would sit in
+ * this repo outside out/ gets the fixture itself (each of the two refuses out-bad).
+ */
+function specFlags(tmp: string, ledger: string, ceiling: string): string[] {
+  let cap = Number(ceiling);
+  if (!(cap > 0)) cap = 1;
+  cap = Math.min(Math.ceil(cap), vg.PAID_SPEND_CAP_USD);
+  const dir = path.dirname(ledger);
+  if (fs.existsSync(dir) && fs.statSync(dir).isDirectory()) {
+    const realDir = fs.realpathSync(dir);
+    if (inRepo(realDir)) return ["--spec", GOOD_SPEC];
+    const file = path.join(realDir, "film-spec.json");
+    fs.writeFileSync(file, JSON.stringify(specJson(path.basename(ledger), cap)));
+    return ["--spec", file];
+  }
+  const file = path.join(tmp, "film-spec.json");
+  fs.writeFileSync(file, JSON.stringify(specJson(path.relative(tmp, ledger), cap)));
+  return ["--spec", file];
 }
 
 /** Write an image; its passing look record lands in LOOK_DIR too. */
@@ -1936,4 +1985,170 @@ describe("a69 look gate", () => {
       await expectLookRefusal(await liveRun({ firstFrame: ff }, look), "still-not-looked", sha(FRAME));
     });
   }
+});
+
+// ── (A69) the film spec check: --spec, the spend file of the spec, the ceiling against its cap ──
+
+describe("a69 film spec", () => {
+  const LINE = line("gemini-omni", 0.04);
+  const locks = (dir: string): string[] => fs.readdirSync(dir).filter((f) => f.endsWith(".lock"));
+
+  /** A temp folder with a spec (the fixture with the given cap) whose budget.ledger is spend.jsonl. */
+  function specFolder(cap = 1): { spec: string; spend: string } {
+    const dir = mkTmp();
+    const spec = path.join(dir, "film-spec.json");
+    fs.writeFileSync(spec, JSON.stringify(specJson("spend.jsonl", cap)));
+    return { spec, spend: path.join(dir, "spend.jsonl") };
+  }
+
+  /** A generation of the made-up prompt on the spec's folder: the given ledger and ceiling. */
+  function specRun(s: { spec: string; spend: string }, o: { ledger?: string; ceiling?: string; live?: boolean; prompt?: string } = {}): { r: Promise<CliResult>; ctx: Ctx; fake: FakeCaller; keyReader: jest.Mock; dir: string } {
+    const ctx = makeCtx();
+    const opts: ArgsOpts = { ledger: o.ledger ?? s.spend, ceiling: o.ceiling ?? "1", spec: s.spec, prompt: o.prompt, look: "" };
+    const argv = ctx.args(o.live ? { ...opts, extra: ["--live"] } : opts);
+    const fake = new FakeCaller();
+    fake.gen = async () => okReply();
+    const keyReader = jest.fn(() => KEY);
+    return { r: run(argv, fake, keyReader), ctx, fake, keyReader, dir: path.dirname(s.spec) };
+  }
+
+  /** A refusal of the spec check: exit 2, one stderr line starting with the code; no call, no
+   *  key read, no lock file. Returns the line. */
+  async function expectSpecRefusal(r: CliResult, code: string, h: { ctx: Ctx; fake: FakeCaller; keyReader: jest.Mock; dir: string }): Promise<string> {
+    expect([code, r.code]).toEqual([code, 2]);
+    expect([code, r.out]).toEqual([code, ""]);
+    const line = r.err.trim();
+    expect([code, line.split("\n").length]).toEqual([code, 1]);
+    expect([code, line.split(/\s+/)[0]]).toEqual([code, code]);
+    expect([code, h.fake.calls.length]).toEqual([code, 0]);
+    expect(h.keyReader).not.toHaveBeenCalled();
+    expect([code, locks(h.dir)]).toEqual([code, []]);
+    expect(fs.readdirSync(h.ctx.out)).toEqual([]); // no file written to out/
+    expect(fetchCount).toBe(0);
+    return line;
+  }
+
+  it("6 another spend file: --live with a --ledger of another name in the spec's folder refuses wrong-ledger, and nothing is spent", async () => {
+    const s = specFolder();
+    writeLedger(s.spend, [LINE]);
+    const before = readBytes(s.spend);
+    const other = path.join(path.dirname(s.spec), "other.jsonl");
+    const h = specRun(s, { ledger: other, live: true });
+    const line = await expectSpecRefusal(await h.r, "wrong-ledger", h);
+    expect(line).toContain(fs.realpathSync(s.spend)); // it names both paths
+    expect(line).toContain(path.join(fs.realpathSync(path.dirname(s.spec)), "other.jsonl"));
+    expect([readBytes(s.spend), readBytes(other)]).toEqual([before, null]); // byte-equal, and the other file stays absent
+  });
+
+  it("6 the same argv as a dry run refuses with the same wrong-ledger line and spends nothing", async () => {
+    const s = specFolder();
+    const other = path.join(path.dirname(s.spec), "other.jsonl");
+    const liveH = specRun(s, { ledger: other, live: true });
+    const liveLine = await expectSpecRefusal(await liveH.r, "wrong-ledger", liveH);
+    const dry = specRun(s, { ledger: other });
+    const dryLine = await expectSpecRefusal(await dry.r, "wrong-ledger", dry);
+    expect(dryLine).toBe(liveLine);
+    expect(readBytes(other)).toBeNull();
+  });
+
+  it("6 order: the spec check runs before the build step, so a prompt file that names no file gives wrong-ledger, not input-missing", async () => {
+    const s = specFolder();
+    const other = path.join(path.dirname(s.spec), "other.jsonl");
+    const h = specRun(s, { ledger: other, live: true, prompt: path.join(mkTmp(), "no-such-prompt.txt") });
+    await expectSpecRefusal(await h.r, "wrong-ledger", h);
+    expect(readBytes(s.spend)).toBeNull(); // no spend file was written
+  });
+
+  it("7 a ceiling above the spec cap: --spec (cap 1), --live, the spec's spend file and --ceiling-usd 1.01 refuse over-spec-cap; nothing is spent", async () => {
+    const s = specFolder();
+    writeLedger(s.spend, [LINE]);
+    const before = readBytes(s.spend);
+    const h = specRun(s, { ceiling: "1.01", live: true });
+    const line = await expectSpecRefusal(await h.r, "over-spec-cap", h);
+    expect(line).toContain("1.01");
+    expect(line).toContain("budget.cap_usd 1");
+    expect(line).toContain(fs.realpathSync(s.spec));
+    expect(readBytes(s.spend)).toEqual(before); // no attempt line
+  });
+
+  it("7 the same argv as a dry run refuses with the same over-spec-cap line and spends nothing", async () => {
+    const s = specFolder();
+    const liveH = specRun(s, { ceiling: "1.01", live: true });
+    const liveLine = await expectSpecRefusal(await liveH.r, "over-spec-cap", liveH);
+    const dry = specRun(s, { ceiling: "1.01" });
+    const dryLine = await expectSpecRefusal(await dry.r, "over-spec-cap", dry);
+    expect(dryLine).toBe(liveLine);
+    expect(readBytes(s.spend)).toBeNull();
+  });
+
+  it("8 a --live run with no --spec refuses spec-missing; nothing is spent", async () => {
+    const ctx = makeCtx();
+    const fake = new FakeCaller();
+    const keyReader = jest.fn(() => KEY);
+    const argv = ctx.args({ spec: false, extra: ["--live"] });
+    expect(argv).not.toContain("--spec");
+    await expectSpecRefusal(await run(argv, fake, keyReader), "spec-missing", { ctx, fake, keyReader, dir: ctx.tmp });
+    expect(readBytes(ctx.ledger)).toBeNull(); // no attempt line
+  });
+
+  it("8 the same argv as a dry run (no --live, no --spec) exits 0 with the dry-run output as it was", async () => {
+    const ctx = makeCtx();
+    const fake = new FakeCaller();
+    const keyReader = jest.fn(() => KEY);
+    const r = await run(ctx.args({ spec: false }), fake, keyReader);
+    expect(r.code).toBe(0);
+    expect(r.err).toBe("");
+    expect(r.out).toBe(
+      "video-gen: dry-run (no request sent, no key read, nothing written)\n" +
+        "video-gen: would-send model=gemini-omni-1.2-flash seconds=6 resolution=720p aspect=9:16\n" +
+        `video-gen: prompt sha256=${sha(Buffer.from(SAFE_PROMPT, "utf8"))}\n` +
+        "video-gen: prompt-text:\n" +
+        `${SAFE_PROMPT}\n` +
+        "video-gen: estimate usd=0.420 model=gemini-omni-1.2-flash seconds=6 resolution=720p rate=0.070 price-read=2026-11-21\n" +
+        "video-gen: spend group=all spent usd=0.000 ceiling=1 room usd=1.000 room-after usd=0.580\n",
+    );
+    expect(r.out).not.toContain("film-spec");
+    expect(keyReader).not.toHaveBeenCalled();
+    expect(fake.calls.length).toBe(0);
+    expect(readBytes(ctx.ledger)).toBeNull();
+  });
+
+  it("9 the engine cap still holds: a ceiling of PAID_SPEND_CAP_USD plus 0.01 refuses usage before the spec check", async () => {
+    const s = specFolder(vg.PAID_SPEND_CAP_USD);
+    const over = vg.PAID_SPEND_CAP_USD + 0.01;
+    const h = specRun(s, { ceiling: String(over), live: true });
+    const r = await h.r;
+    expect([over, r.code]).toEqual([over, 2]);
+    expect(r.err).toBe(`usage --ceiling-usd must be above 0 and at most ${vg.PAID_SPEND_CAP_USD}\n`);
+    expect(h.keyReader).not.toHaveBeenCalled();
+    expect(h.fake.calls.length).toBe(0);
+    expect(readBytes(s.spend)).toBeNull();
+  });
+
+  it("9 a good run still runs: --spec, the spec's spend file and a ceiling equal to the cap write the lines into that file", async () => {
+    const s = specFolder(1);
+    writeLedger(s.spend, [LINE]);
+    const h = specRun(s, { ceiling: "1", live: true });
+    const r = await h.r;
+    expect(r.code).toBe(0);
+    expect(h.fake.generateCount).toBe(1);
+    const lines = ledgerLines(s.spend);
+    expect(lines.length).toBe(3); // the line that was there, one attempt, one outcome
+    expect([lines[1].kind, lines[1].service, lines[2].status]).toEqual(["attempt", "gemini-omni", "ok"]);
+    expect(locks(h.dir)).toEqual([]);
+  });
+
+  it("10 a dry run with --spec ends with the film-spec line: the real path of the spec, its cap and the resolved spend file", async () => {
+    const s = specFolder(1);
+    writeLedger(s.spend, [LINE]);
+    const h = specRun(s, { ceiling: "0.5" }); // a ceiling below the cap is allowed
+    const r = await h.r;
+    expect(r.code).toBe(0);
+    expect(h.keyReader).not.toHaveBeenCalled();
+    const lines = r.out.split("\n");
+    expect(lines.length).toBe(9); // seven lines, the film-spec line, the final newline
+    expect(lines[7]).toBe(`video-gen: film-spec file=${fs.realpathSync(s.spec)} cap usd=1 ledger=${fs.realpathSync(s.spend)}`);
+    expect(lines[6]).toBe("video-gen: spend group=all spent usd=0.040 ceiling=0.5 room usd=0.460 room-after usd=0.040");
+    expect(readBytes(s.spend)?.toString("utf8").trim()).toBe(JSON.stringify(LINE)); // writes nothing
+  });
 });

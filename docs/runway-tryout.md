@@ -178,6 +178,13 @@ A `--live` run from a still asks for the still's look record before it reads the
   the still through, beside `sent.image_sha256`.
 - The look lines, the na marks and the answers: `docs/getspace-still-look.md`.
 
+## Film spec (A69)
+
+- `--spec <file>` — the film spec of the video: a `--live` run needs it and refuses while the
+  spec fails, `--ledger` is not the spend file its `budget.ledger` names, or `--ceiling-usd` is
+  above its `budget.cap_usd`; a dry run goes without it. The spec is read for the spend check
+  only (`docs/film-budget.md`).
+
 ## Spend cap
 
 There is one cap, USD 50, over the whole spend record.
