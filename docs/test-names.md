@@ -29,6 +29,8 @@ Two limits come from reading the source:
 
 - a helper that wraps `test()` gives one id per call site of the helper, whatever names it builds at run time;
 - an `.each` row added to or dropped from its table does not change the id;
+- an alias of `it` or `test` (such as `posixIt`, `maybeIt`, `itPosix`) produces no id: write `it(` and skip
+  inside the body when a case must not run somewhere;
 - the titles are joined by ` > ` before the hash, so a describe title that itself holds ` > ` gives the id of
   the deeper chain it reads like (`describe("a > b")` with test `c`, and `a` > `b` > `c`).
 
