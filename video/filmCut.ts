@@ -39,7 +39,7 @@ import { decodePng } from "./pngProbe";
 
 export const CUT_SCHEMA = "film-cut/1";
 export const PASS_LINE = "PASS film-cut";
-/** The staging folder inside --out while a cut is made: renamed at the end, removed on a fault. */
+/** The staging folder inside --out while a cut is made: its outputs (seg/, picture, record) are renamed into --out at the end and the folder is removed, and it is removed on a fault. */
 export const STAGING = ".film-cut.part";
 /** The most a beat n can be: a whole number from 1 to this. */
 export const BEAT_N_MAX = 9999;
@@ -1251,7 +1251,7 @@ function recutCut(a: RecutArgs): string[] {
   }).lines;
 }
 
-/** The three verbs. Exit 0 with the lines of the verb, 2 with one refusal line, 1 on a failed verify or an error of the tool. */
+/** The three verbs. Exit 0 with the lines of the verb, 2 with a refusal on stderr (one line, except spec-not-passed which prints further faults on their own lines), 1 on a failed verify or an error of the tool. */
 export function runFilmCut(argv: string[]): CliResult {
   try {
     const a = parseFilmCutArgs(argv);

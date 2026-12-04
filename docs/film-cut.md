@@ -47,9 +47,10 @@ build exits 0 and prints, on stdout, one line per beat, then the picture line, t
     film-cut picture frames=<sum of the frames> sha256=<hex of the picture>
     PASS film-cut
 
-Exit 2 is a refusal: one stderr line, the code word first. Exit 1 is an error of the tool. On a
-refusal the out folder is as it was: each input is checked before the first encode, and a fault
-found after the staging folder `.film-cut.part` exists removes it.
+Exit 2 is a refusal: one stderr line, the code word first (except `spec-not-passed`, which prints
+the first fault after the code word and each further fault on its own line). Exit 1 is an error of
+the tool. On a refusal the out folder is as it was: each input is checked before the first encode,
+and a fault found after the staging folder `.film-cut.part` exists removes it.
 
 ## The beats
 
@@ -196,7 +197,8 @@ the kept segments, can refuse with `seg-params`. Then build the whole film again
 
 ## The check order of build and recut
 
-The first refusal wins, and nothing is written before the last check passes.
+The first refusal wins, and nothing is written in the out folder outside `.film-cut.part/` before
+the last check passes (and `.film-cut.part/` is removed on a fault).
 
 1. The command line (`usage`).
 2. The out folder: `out-inside-repo`, `out-bad`, `out-exists`.
@@ -250,7 +252,7 @@ Each is the first word of a stderr line. `<n>` is a beat number, `<id>` an id.
 | `ffmpeg-missing` | no system ffmpeg on the machine |
 | `clip-bad` | a clip ffprobe cannot read as video of whole frames (a file of text bytes), or one turned by a display matrix |
 | `clip-short` | a clip with fewer frames than its beat once its frames run at the film fps (`clip-short <source>`) |
-| `screen-shape` | a screen mp4 ffprobe cannot read, of another size or rate than the film, or with other colour tags than the screen mp4 before it (`screen-shape <source> ...`) |
+| `screen-shape` | a screen mp4 ffprobe cannot read, of another size or rate than the film, or with other colour tags than the screen mp4 before it (`screen-shape screen <source> of beat <n> ...`) |
 | `screen-long` | a screen mp4 with more frames than its beat (`screen-long <n>`) |
 | `screen-short` | a screen mp4 with fewer frames than its beat (`screen-short <n>`) |
 | `out-inside-repo` | the out folder is inside a repo checkout |

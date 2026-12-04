@@ -448,6 +448,15 @@ describe("(2) verify", () => {
     fs.symlinkSync(away, seg);
     differ(verify(copy), /^FRAMES-DIFFER file=beat-2\.mp4 why=missing\n$/);
   });
+
+  ffTest("(2) seg/ replaced by a symlink to a real folder with the right files reads as missing", () => {
+    const copy = cloneCut(w.out);
+    const seg = path.join(copy, "seg");
+    const real = path.join(copy, "real-seg");
+    fs.renameSync(seg, real);
+    fs.symlinkSync(real, seg);
+    differ(verify(copy), /^FRAMES-DIFFER file=beat-1\.mp4 why=missing\n$/);
+  });
 });
 
 // ── (3) the record reader ──────────────────────────────────────────────────────────────
@@ -512,6 +521,17 @@ describe("(3) the record reader", () => {
     ["a beat n used twice", (d) => editRecord(d, (r) => { r.beats[1].n = 1; }), "used twice"],
     ["a start_frame that does not follow the beat before", (d) => editRecord(d, (r) => { r.beats[1].start_frame = 4; }), "start_frame"],
     ["an inputs list with the sha256 of a pill on a beat that has no pill", (d) => editRecord(d, (r) => { r.beats[1].inputs.watermark_sha256 = "e".repeat(64); }), "inputs"],
+    [
+      "a screen beat with watermark true",
+      (d) =>
+        editRecord(d, (r) => {
+          r.beats[1].kind = "screen";
+          r.beats[1].source = "home";
+          r.beats[1].watermark = true;
+          r.beats[1].inputs = { screen_sha256: "d".repeat(64), watermark_sha256: "e".repeat(64) };
+        }),
+      "watermark true",
+    ],
   ];
   test.each(arms)("(3) verify refuses record-bad for %s", (_name, edit, detail) => {
     const dir = fakeCut();
@@ -833,6 +853,27 @@ describe("(5) the shape of the inputs", () => {
       const w = ready();
       expect(probe(rescreen(w, "fps=12", "rate")).r_frame_rate).toBe("12/1");
       stopped(w, build(w), "screen-shape", "screen-shape screen home of beat 3 runs at 12/1");
+    });
+
+    ffTest("(5) two screen mp4s with different colour tags refuse screen-shape", () => {
+      const otherScreen = { ...HOME(), id: "other-screen" };
+      const w = ready({
+        beats: [...BASE_BEATS(), { n: 5, kind: "screen", source: "other-screen", seconds: 0.4 }],
+        screens: [HOME(), otherScreen],
+      });
+      const built = path.join(w.screens, "other-screen.mp4");
+      const tagged = path.join(w.root, "other-screen-tagged.mp4");
+      ff([
+        "-i", built,
+        "-vf", "setparams=range=tv:colorspace=unknown:color_primaries=bt709:color_trc=iec61966-2-1",
+        "-c:v", "libx264", "-qp", "14", "-preset", "slow", "-bf", "0", "-pix_fmt", "yuv420p",
+        tagged,
+      ]);
+      fs.copyFileSync(tagged, built);
+      expect(probe(path.join(w.screens, "home.mp4")).color_primaries).toBeUndefined();
+      const v = probe(built);
+      expect([v.width, v.height, v.r_frame_rate, v.nb_read_frames, v.color_primaries]).toEqual([W, H, `${FPS}/1`, "4", "bt709"]);
+      stopped(w, build(w), "screen-shape", "screen-shape screen other-screen of beat 5 holds other colour tags");
     });
 
     ffTest("(5) a screen mp4 one frame longer than its beat refuses screen-long", () => {
