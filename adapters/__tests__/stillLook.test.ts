@@ -69,7 +69,7 @@ function ff(args: string[]): void {
 }
 
 /** A test that needs the system ffmpeg: skipped, with the reason in the name, when it is missing. */
-function ffTest(name: string, fn: () => void): void {
+function ffTest(name: string, fn: jest.ProvidesCallback): void {
   if (process.platform === "win32") test.skip(`${name} (win32)`, fn);
   else if (!contactSheet.hasSystemFfmpeg()) test.skip(`${name} (no-system-ffmpeg)`, fn);
   else test(name, fn);
@@ -860,7 +860,7 @@ describe("A70 still ack beside the references", () => {
     });
   }
 
-  it("an ack with a spec film:spec check refuses (spec-invalid), a missing spec file (input-missing), an --item that is a clips[] id or no id (usage): nothing written", async () => {
+  ffTest("an ack with a spec film:spec check refuses (spec-invalid), a missing spec file (input-missing), an --item that is a clips[] id or no id (usage): nothing written", async () => {
     const w = world();
     const out = mkTmp();
     const yes = path.join(w.root, "yes.json");
@@ -874,7 +874,7 @@ describe("A70 still ack beside the references", () => {
     expect(fs.readdirSync(out)).toEqual([]);
   });
 
-  it("an ack of a still whose sha256 already has a record of another item, and of another film, refuses look-item-clash", () => {
+  ffTest("an ack of a still whose sha256 already has a record of another item, and of another film, refuses look-item-clash", () => {
     const w = world();
     const out = w.look; // the sheet and the ack share the look folder that holds the reference records
     expect(sl.runStillLook(sheetArgs(w, "shot", out, ["--place-ref", w.file.s1, "--cast-ref", `p1=${w.file.r1}`])).code).toBe(0);
@@ -1142,7 +1142,20 @@ describe("A70 still sheet and the reference tie", () => {
     const before = contactSheet.hasSystemFfmpeg();
     const mock = jest.spyOn(contactSheet, "hasSystemFfmpeg").mockReturnValue(false);
     try {
-      const w = world();
+      const root = mkTmp();
+      const spec = writeJson(path.join(root, "film-spec.json"), refSpec());
+      const file: Record<string, string> = {};
+      for (const id of ["s1", "r1", "shot"]) {
+        file[id] = path.join(root, `${id}.png`);
+        fs.writeFileSync(file[id], png(`no-ff-${id}`));
+      }
+      const look = path.join(root, "look");
+      fs.mkdirSync(look);
+      const yes = writeJson(path.join(root, "yes.json"), YES_ALL);
+      for (const id of ["s1", "r1"]) {
+        expect(sl.ackLook(sl.parseAckArgs(ackArgs(file[id], spec, id, "no-car", yes, look))).code).toBe(0);
+      }
+      const w: World = { root, spec, look, file };
       // the tool of the main module registry: it holds the same contact sheet module as the spy
       const tool = require("../stillLook") as SL;
       const out = path.join(w.root, "case-out");
