@@ -2254,7 +2254,7 @@ describe("a69 film spec", () => {
     expect(readBytes(s.spend)).toBeNull();
   });
 
-  it("8 a --live run with no --spec refuses spec-missing; nothing is spent", async () => {
+  toolIt("8 a --live run with no --spec refuses spec-missing; nothing is spent", async () => {
     const ctx = makeCtx(true);
     const s = snap(ctx);
     const fake = new FakeCaller();
