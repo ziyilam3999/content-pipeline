@@ -560,13 +560,15 @@ function buildScreens(a: BuildArgs): CliResult {
 function checkScreens(a: CheckArgs): CliResult {
   const { film, screens } = loadSpec(a.spec);
   readPngs(a.png, screens, film);
+  // each mp4 is looked for before the ffmpeg lookup: an absent mp4 is mp4-missing with or without ffmpeg
+  const missing = screens.find((s) => !fs.existsSync(path.join(a.mp4, `${s.id}.mp4`)));
+  if (missing) throw new Refusal("mp4-missing", `${missing.id}.mp4 is not in the mp4 folder`);
   const ffmpeg = systemFfmpeg("check");
   const tool = resolveProbeTool();
   const lines: string[] = [];
   let fail = 0;
   for (const s of screens) {
     const file = path.join(a.mp4, `${s.id}.mp4`);
-    if (!fs.existsSync(file)) throw new Refusal("mp4-missing", `${s.id}.mp4 is not in the mp4 folder`);
     const shape = probeMp4(tool, file);
     const bad: string[] = [];
     if (shape.width !== film.width || shape.height !== film.height) bad.push("size");

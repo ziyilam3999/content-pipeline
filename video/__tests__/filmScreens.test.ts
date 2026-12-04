@@ -712,6 +712,19 @@ describe("check", () => {
     refused(check(w), "mp4-missing", "mp4-missing home");
   });
 
+  test("(7) with no system ffmpeg, a screen with no mp4 in --mp4 still refuses mp4-missing", () => {
+    const w = world();
+    // the mp4 is looked for before the ffmpeg lookup: the answer does not wait for ffmpeg
+    const spy = jest.spyOn(contactSheet, "hasSystemFfmpeg").mockReturnValue(false);
+    try {
+      const r = check(w);
+      expect(r.err.split(" ")[0]).toBe("mp4-missing");
+      refused(r, "mp4-missing", "mp4-missing home");
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   ffTest("(7) an mp4 that is cut short, and a text file, refuse mp4-bad", () => {
     const w = world([oneScreen([{ png: "dark.png", seconds: 0.5 }])]);
     takesMp4(path.join(w.root, "whole.mp4"), [{ seconds: 0.5 }]);
