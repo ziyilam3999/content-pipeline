@@ -1,0 +1,289 @@
+# film cut: the beats of a film spec to one picture (A69)
+
+A `film-spec/1` file (`docs/film-spec.md`) holds the beats of one video. `film:cut build` turns
+them into one silent picture file: one segment per beat, joined by stream copy, with a record of
+the cut. `film:cut verify` decodes the picture and the segments and compares them frame by
+frame. `film:cut recut` builds some beats again and keeps the other segments byte for byte, in a
+new folder. The v2 film was cut by hand scripts whose beat table sat inside the code.
+
+The commands read files and run the local ffmpeg and the bundled ffprobe. They make no paid call
+and no network request, they read no key, and they write no spend file. No mp4 lands in the repo.
+
+## The three verbs
+
+    npm run film:cut -- build --spec <file> --clips <dir> --screens <dir> --out <dir> [--spend <file>]... [--clip-look <dir>] [--captions <dir>] [--card-logo <png>] [--watermark <png>]
+    npm run film:cut -- verify --cut <dir>
+    npm run film:cut -- recut --spec <file> --from <cut dir> --beats <n,n,..> --out <new dir> [--spend <file>]... [--clip-look <dir>] [--captions <dir>] [--card-logo <png>] [--watermark <png>]
+
+build and recut take the same input flags:
+
+- `--spec <file>`: the `film-spec/1` file. `film:spec check` runs on it first.
+- `--clips <dir>`: the folder that holds `<clips[] id>.mp4`, the made clips.
+- `--screens <dir>`: the folder that holds the `<screens[] id>.mp4` of `film:screens build`
+  (`docs/film-screens.md`).
+- `--out <dir>`: where the cut goes. A real folder outside any repo that holds no cut.
+- `--spend <file>`: a JSON-lines file of the spend record. It may be given more than once
+  (older lines move to archive files). A clip beat needs one.
+- `--clip-look <dir>`: the folder of the clip look records (`docs/getspace-clip-look.md`). A
+  clip beat needs a passing one.
+- `--captions <dir>`: the folder that holds `<captions[] id>.png`. The local ffmpeg has no text
+  filter, so a caption is a PNG made outside the repo.
+- `--card-logo <png>`: the logo of each card beat.
+- `--watermark <png>`: the pill of each clip or card beat with `watermark: true`.
+
+verify takes `--cut <dir>`, the `--out` of a build or a recut. recut also takes `--from <cut dir>`
+(the cut whose other segments are kept) and `--beats <n,n,..>` (the beats to build again), and
+its `--out` is a new folder, not the `--from` folder.
+
+## What a build writes
+
+- `seg/beat-<n>.mp4`: one segment per beat.
+- `<slug>.picture.mp4`: the segments joined by stream copy, in the order of `beats[]`.
+- `<slug>.cut.json`: the record (schema `film-cut/1`).
+
+build exits 0 and prints, on stdout, one line per beat, then the picture line, then the last line:
+
+    film-cut beat=<n> kind=<kind> frames=<f> sha256=<hex of the segment>
+    film-cut picture frames=<sum of the frames> sha256=<hex of the picture>
+    PASS film-cut
+
+Exit 2 is a refusal: one stderr line, the code word first. Exit 1 is an error of the tool. On a
+refusal the out folder is as it was: each input is checked before the first encode, and a fault
+found after the staging folder `.film-cut.part` exists removes it.
+
+## The beats
+
+The frames of a beat are the frames of its `seconds` at `film.fps` (`stepFrames` of
+`video/filmScreens.ts`: seconds x fps rounded, a half up).
+
+- `card`: a white frame with the `--card-logo` PNG in the centre.
+- `clip`: `<clips>/<source>.mp4`, run at the film fps, scaled to cover the film size and
+  centre-cropped. Its first frames are used: a clip longer than its beat is cut, a clip with
+  fewer frames than its beat refuses (`clip-short`); it is not padded.
+- `screen`: the segment is a byte copy of `<screens>/<source>.mp4`, the mp4 `film:screens build`
+  made, with the pill already on its step PNGs where that tool put it. It is not encoded again:
+  a re-encode, and a held tail encoded apart, each moved flicker-strip pixels on one of four real
+  screens of video 1 v2. So the screen mp4 has to hold exactly the frames of its beat at the film
+  size and rate. A longer or a shorter one refuses; the story sets the last step of the screen to
+  fill the beat and runs `film:screens build` again, which is free. The `watermark` key of a
+  screen beat is not read here (`film:screens build` owns it), and the record writes `false` for
+  it.
+- `clip-inset` is refused (`kind-not-built`).
+
+On a clip or a card beat:
+
+- `caption` names a captions[] id: `<captions>/<id>.png`, of the film size, is laid over the
+  frame at 0:0 with its alpha. A `caption` on a screen beat refuses (`caption-on-screen`): words
+  on a screen go into its step PNGs, as the pill does.
+- `watermark: true`: the `--watermark` pill is laid on top, at `x = width - w - 28`, `y = 16`
+  (the place of `film:screens build`), with the alpha of the PNG.
+
+A beat `n` is a whole number from 1 to 9999 that makes at least one frame. An id a beat names
+(a clips[] or a captions[] id) is lower-case letters, digits and dash: the id is joined to its
+input folder, so `../x` refuses (`id-bad`). The real path of a clip, a screen or a caption file
+lies inside the real path of its folder: a symlink that points out of it refuses.
+
+## The encode
+
+Each segment film:cut encodes uses one constant, `CUT_ENCODE` of `video/filmCut.ts`: the codec,
+the args and the pixel format of `SCREENS_ENCODE` (the encode `film:screens build` kept from the
+v2 script), plus no scene-cut key frame and no GOP key frame:
+
+- libx264, `-qp 14` (a fixed QP), `-preset slow`, `-bf 0` (no B-frames), yuv420p.
+- `-g 100000`, `-sc_threshold 0`: one key frame, the first of the segment.
+- No colour tag option on the encode.
+
+At QP 14 the card and clip segments carry the same stream header (`extradata_hash`, read by the
+bundled ffprobe) as the screen mp4s; at QP 15 it differs. That is what lets the picture be joined
+by stream copy.
+
+**Colour tags.** Each encoded segment is given the colour tags of the film's screen mp4s by
+`setparams`, as ffprobe reads them on those mp4s (they have to agree). A screen mp4 built by
+`film:screens build` carries none, and then its segments carry none: another set would change the
+stream header. A film with no screen beat uses this default, written as the named pairs
+`setparams` takes: range=tv, colorspace=unknown, color_primaries=bt709,
+color_trc=iec61966-2-1.
+
+**The read after the encode (`seg-params`).** Once the segments exist the bundled ffprobe reads
+each one: `codec_name`, `profile`, `level`, `pix_fmt`, `width`, `height`, `r_frame_rate`,
+`has_b_frames`, `extradata_hash` and the four colour tags. The nine stream fields have to be
+printed for each segment, also when no segment prints one of them. The size, the rate, the codec
+and the frame order are the film's. Then each field is compared with the first segment's: one
+that differs refuses, and so does a field the probe does not print for a segment. A colour tag
+absent on one segment and present on another differs.
+
+**The join.** A list file (`ffconcat version 1.0`) names the segments in the order of `beats[]`,
+and `ffmpeg -f concat -safe 0 -i <list> -map 0:v:0 -c copy` writes the picture. Before the record
+is written, build holds its own output to the frame compare of verify.
+
+Same input, same bytes: the record holds no path and no time stamp, so two builds of one spec
+with the same files and the same options give a picture and a record of equal sha256 on one
+machine with one ffmpeg.
+
+## The paid clip gate
+
+Before the first encode (and before the ffmpeg lookup) each clip beat shows two papers, in beat
+order. film-spec/1 holds no attempt id, so the rule reads by the sha256 of the clip file:
+
+1. **The spend line.** Among the lines of the `--spend` files whose `file_sha256` is the sha256
+   of the clip file, one has kind `outcome` and status `ok` (else `not-in-spend`), and one of
+   those has a service of the AI video group (else `spend-not-video`). The files are read by
+   `readSpend` of `video/clipEdit.ts`, which clip:edit uses too; they are read only. A reused clip
+   passes when its older spend file is named too.
+2. **The clip look.** The record of that sha256 in `--clip-look` passes: the one verdict of
+   `video/clipLook.ts` that clip:edit asks for (`clip-not-looked`, `clip-look-stale`).
+
+## The record (film-cut/1)
+
+`<slug>.cut.json` holds no time stamp:
+
+- `schema`: `film-cut/1`. `film`: the slug. `spec_sha256`: the sha256 of the spec file.
+  `width`, `height`, `fps`.
+- `stream`: `profile`, `level`, `pix_fmt`, `color_range`, `color_space`, `color_transfer`,
+  `color_primaries` (null where the first segment carries no tag) and `extradata_sha256`, as
+  read on the first segment.
+- `beats[]`, in cut order. Each beat: `n`, `kind`, `seconds`, `frames`, `start_frame` (0-based,
+  in the picture), `source` (id or null), `caption` (id or null), `watermark` (boolean; false on
+  a screen beat), `inputs` (the sha256 of each input file that applies: `clip_sha256`,
+  `screen_sha256`, `caption_sha256`, `card_logo_sha256`, `watermark_sha256`), `segment`
+  (`beat-<n>.mp4`, under `seg/`) and `segment_sha256`.
+- `picture`: `file` (`<slug>.picture.mp4`), `sha256` and `frames`.
+- A recut only: `recut_of` (the sha256 of the record file of the cut it was cut from) and
+  `recut_beats` (the beats that were built again).
+
+`readCutRecord(dir)` and `verifyCut(dir)` of `video/filmCut.ts` are exported for the film check.
+
+## verify
+
+`film:cut verify --cut <dir>` reads the record, then:
+
+1. Compares the sha256 of each segment and of the picture with the record. A segment or the
+   picture that is missing, is a symlink or is not a plain file reads as missing.
+2. Decodes the picture and the segments, in beat order (`ffmpeg -f framemd5`, one md5 per frame),
+   and compares them frame by frame. This step runs also when the hashes agree, so a record
+   edited to match a changed file still fails.
+
+Exit 0 prints one stdout line: `FRAMES-IDENTICAL frames=<n>`. Exit 1 prints one line, the first
+fault found:
+
+| Line | The fault |
+| --- | --- |
+| `FRAMES-DIFFER file=<name> why=missing` | a segment or the picture is missing, a symlink or not a plain file |
+| `FRAMES-DIFFER file=<name> why=sha256` | its sha256 is not the one in the record |
+| `FRAMES-DIFFER frames picture=<p> segments=<s> record=<r>` | the three frame counts do not agree |
+| `FRAMES-DIFFER frame=<k> beat=<n> picture=<md5> segment=<md5>` | frame `k` (0-based in the picture) differs |
+
+## recut
+
+`recut` reads the cut in `--from` first: its record (the rules of verify), then the sha256 of
+each segment and of the picture against that record (`from-changed`). The spec has to be the
+same film: slug, size, fps and the beat numbers in their order (`film-changed`).
+
+- A beat named in `--beats` is built again with each check of a build and the paid clip gate,
+  also when nothing changed. A number the spec does not hold refuses (`beat-unknown`).
+- A beat not named is kept byte for byte when its kind, seconds, frames, source, caption and
+  watermark, and the sha256 of each of its input files read now from the input flags, equal the
+  old record; else `beat-changed <n>`. The watermark is read normalized as the record writes it:
+  false on a screen beat, whatever the spec holds there.
+- The new record holds `recut_of` and `recut_beats`. The `--from` folder is not touched.
+
+Known limit: the paid clip gate runs on the named beats alone. An unchanged clip beat is held to
+the old cut by the hash of its file: a passing look at the time of the old build is not asked
+for again.
+
+Known limit: a segment built again on another machine, or by another x264 than the one that built
+the kept segments, can refuse with `seg-params`. Then build the whole film again.
+
+## The check order of build and recut
+
+The first refusal wins, and nothing is written before the last check passes.
+
+1. The command line (`usage`).
+2. The out folder: `out-inside-repo`, `out-bad`, `out-exists`.
+3. The spec: `spec-invalid`, `spec-not-passed`.
+4. The film and the beats: `size-bad`, `fps-bad`, `beat-bad`, `kind-not-built`, `id-bad`,
+   `caption-on-screen`.
+5. The flags a beat needs: `card-logo-missing`, `watermark-missing`, `caption-bad` (no
+   `--captions`).
+6. The files and their hashes: `clip-path`, `screen-path`, `clip-missing`, `screen-missing`,
+   `caption-bad`, `card-logo-bad`, `watermark-bad`.
+7. The paid clip gate, per clip beat: `spend-missing`, `spend-unreadable`, `not-in-spend`,
+   `spend-not-video`, `clip-not-looked`, `clip-look-stale`.
+8. ffmpeg and the probes: `ffmpeg-missing`, `clip-bad`, `clip-short`, `screen-shape`,
+   `screen-long`, `screen-short`.
+9. The encode into `.film-cut.part/`, the read of the segments, the join, the frame compare, and
+   the renames: `seg/`, the picture and last the record.
+
+A recut reads `--from` after its out folder and its spec, and names `beat-unknown` and
+`beat-changed` between steps 5 and 6.
+
+## The code words
+
+Each is the first word of a stderr line. `<n>` is a beat number, `<id>` an id.
+
+| Code word | The fault |
+| --- | --- |
+| `usage` | no verb, a verb other than build, verify or recut, an unknown option, an option without a value or given twice (`--spend` may be given more than once), a missing required option, a `--beats` that is not a list of beat numbers used once |
+| `spec-invalid` | a spec file that is missing or not JSON; a `watermark` on a clip or card beat that is not a boolean |
+| `spec-not-passed` | the spec does not pass `film:spec check`; the lines of that check follow on stderr |
+| `size-bad` | `film.width` or `film.height` odd or not whole |
+| `fps-bad` | `film.fps` not a whole number from 1 to 60 |
+| `beat-bad` | a beat `n` that is not a whole number from 1 to 9999 (1.5 passes the spec check and refuses here); a `seconds` that makes no frame; a spec with no beat |
+| `kind-not-built` | a beat of the `clip-inset` kind (`kind-not-built <n>`) |
+| `id-bad` | a clips[] or captions[] id a beat names that is not lower-case letters, digits and dash (`../x`) |
+| `caption-on-screen` | a `caption` on a screen beat (`caption-on-screen <n>`) |
+| `card-logo-missing` | a card beat and no `--card-logo` |
+| `watermark-missing` | `watermark: true` on a clip or card beat and no `--watermark` (`watermark-missing <n>`) |
+| `caption-bad` | a beat with a caption and no `--captions`; a caption PNG missing, not an 8-bit non-interlaced RGB or RGBA PNG, of another size than the film, or a symlink pointing out of `--captions` |
+| `card-logo-bad` | the `--card-logo` file is not a PNG the reader takes, or is larger than the film |
+| `watermark-bad` | the `--watermark` file is not a PNG the reader takes, or is wider than `width - 28` or taller than `height - 16` |
+| `clip-path` | a clip file that is not a regular file, or whose real path lies outside `--clips` (a symlink pointing out of it) |
+| `clip-missing` | `<source>.mp4` is not in `--clips` |
+| `screen-path` | a screen file that is not a regular file, or whose real path lies outside `--screens` |
+| `screen-missing` | `<source>.mp4` is not in `--screens` |
+| `spend-missing` | a clip beat and `--spend` names no file |
+| `spend-unreadable` | a named spend file that is absent, has no final newline, or holds a line that is not a JSON object |
+| `not-in-spend` | no line of the `--spend` files with the sha256 of the clip file has kind `outcome` and status `ok` |
+| `spend-not-video` | no such line has a service of the AI video group |
+| `clip-not-looked` | no passing clip look record for the sha256 of the clip in `--clip-look`, or no `--clip-look` at all |
+| `clip-look-stale` | the clip look record is of another checklist version, or of the four lines (`clip-look/1`) |
+| `ffmpeg-missing` | no system ffmpeg on the machine |
+| `clip-bad` | a clip ffprobe cannot read as video of whole frames (a file of text bytes), or one turned by a display matrix |
+| `clip-short` | a clip with fewer frames than its beat once its frames run at the film fps (`clip-short <source>`) |
+| `screen-shape` | a screen mp4 ffprobe cannot read, of another size or rate than the film, or with other colour tags than the screen mp4 before it (`screen-shape <source> ...`) |
+| `screen-long` | a screen mp4 with more frames than its beat (`screen-long <n>`) |
+| `screen-short` | a screen mp4 with fewer frames than its beat (`screen-short <n>`) |
+| `out-inside-repo` | the out folder is inside a repo checkout |
+| `out-bad` | the out folder is missing, a symlink or a file |
+| `out-exists` | the out folder already holds a record, a picture, a `seg/` or a staging folder; its bytes stay |
+| `seg-params` | a segment whose stream fields differ from the first segment's, a field the probe does not print, or a size or rate that is not the film's (`seg-params <n> <field>`) |
+| `encode-failed` | ffmpeg did not write a segment or the picture; a segment of another frame count than its beat; the picture does not decode to the frames of the segments; the staging folder is removed |
+| `mp4-bad` | a segment or the picture that ffmpeg cannot decode in verify |
+| `record-bad` | a cut folder without exactly one `*.cut.json`, one that is not JSON of the schema `film-cut/1`, a `segment` other than `beat-<n>.mp4` (one with `..`, a slash or a backslash), a `picture.file` other than `<slug>.picture.mp4`, a sha256 that is not 64 hex, a beat of 0 frames, a beat `n` used twice, an `inputs` list or a `start_frame` that does not match |
+| `from-changed` | a segment or the picture of `--from` whose sha256 is not the one in its record (`from-changed <name>`) |
+| `film-changed` | the spec of a recut is not the film of the old cut: slug, size, fps or the beat numbers in order |
+| `beat-unknown` | a number in `--beats` the spec does not hold (`beat-unknown <n>`) |
+| `beat-changed` | a beat not named in `--beats` whose kind, seconds, source, caption, watermark or input hashes differ from the old record (`beat-changed <n>`) |
+
+The lines of build and recut, on stdout:
+
+| Line | The statement |
+| --- | --- |
+| `film-cut beat=<n> kind=<kind> frames=<f> sha256=<hex>` | the segment of the beat was made or copied, with its frames and its sha256 |
+| `film-cut picture frames=<sum> sha256=<hex>` | the picture was joined, with the sum of the frames and its sha256 |
+| `PASS film-cut` | the last line of a build or a recut that passed |
+
+The lines of verify, on stdout:
+
+| Line | The statement |
+| --- | --- |
+| `FRAMES-IDENTICAL frames=<n>` | each sha256 agrees and each of the `n` frames of the picture equals the frame of its segment |
+| `FRAMES-DIFFER ...` | the first fault, in one of the four forms above |
+
+## Not in this ticket
+
+The `clip-inset` kind (refused); slow motion or a loop to stretch a short clip or a screen; a
+held last frame on a screen beat; a caption on a screen beat; a fade on a card; sound
+(`tools/clipSound.ts` stays the mix step); drawing captions or the logo; the flicker test of the
+final film and the spend report (ticket a69-film-check); tying a clip to its spend line by
+attempt id; changes to clip:edit, clip:look, film:spec, film:screens or film:budget.
