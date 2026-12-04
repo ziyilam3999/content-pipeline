@@ -425,14 +425,23 @@ function rotationOf(stream: Json): number {
   return rotation;
 }
 
+let probeTool: ProbeTool | null = null;
+
+/** The bundled ffprobe, found once per run (it is run once to prove it starts); a tool error when it cannot be. */
+function bundledProbe(): ProbeTool {
+  if (probeTool === null) {
+    try {
+      probeTool = resolveProbeTool();
+    } catch (e) {
+      throw new Error(`the bundled ffprobe cannot be run (${e instanceof Error ? e.message : String(e)})`);
+    }
+  }
+  return probeTool;
+}
+
 /** The video stream of an mp4 by the bundled ffprobe, counting its frames; null when it cannot be read as video of whole frames. */
 function probeFile(file: string): { shape: Mp4Shape; fields: Record<string, string> } | null {
-  let tool: ProbeTool;
-  try {
-    tool = resolveProbeTool();
-  } catch (e) {
-    throw new Error(`the bundled ffprobe cannot be run (${e instanceof Error ? e.message : String(e)})`);
-  }
+  const tool = bundledProbe();
   const res = spawnSync(tool.bin, ["-v", "error", "-print_format", "json", "-show_streams", "-count_frames", "-show_data_hash", "sha256", file], {
     env: loaderEnv(tool.dir),
     encoding: "utf8",
@@ -533,10 +542,10 @@ function probeScreens(plans: readonly BeatPlan[], film: Film): Tags | null {
 
 // ── the segments (check step 9) ────────────────────────────────────────────────────────
 
-/** The setparams filter that gives the frames the colour tags of the film; "" when the film sets no tag. */
+/** The setparams filter that gives the frames the colour tags of the film (an absent tag is written as unknown so a tagged clip cannot keep its own tags). */
 function setparamsOf(tags: Tags): string {
-  const pairs = TAG_NAMES.filter((t) => tags[t] !== undefined).map((t) => `${TAG_OPTION[t]}=${tags[t] as string}`);
-  return pairs.length === 0 ? "" : `,setparams=${pairs.join(":")}`;
+  const pairs = TAG_NAMES.map((t) => `${TAG_OPTION[t]}=${tags[t] ?? "unknown"}`);
+  return `,setparams=${pairs.join(":")}`;
 }
 
 /**
@@ -667,7 +676,8 @@ function frameMd5s(ffmpeg: string, file: string, name: string): string[] {
     .filter((l) => l.trim() !== "" && !l.startsWith("#"))
     .map((l) => l.split(",").map((s) => s.trim()).reverse().find((s) => MD5_RE.test(s)));
   if (r.status !== 0 || md5s.length === 0 || md5s.some((m) => m === undefined)) {
-    throw new Refusal("mp4-bad", `${name} cannot be decoded by ffmpeg (${tail(r.stderr) || "no frame"})`);
+    // the pointers ffmpeg prints in its bracket tags say nothing to a reader
+    throw new Refusal("mp4-bad", `${name} cannot be decoded by ffmpeg (${tail(`${r.stderr}`.replace(/\[\S+ @ 0x[0-9a-f]+\] ?/g, "")) || "no frame"})`);
   }
   return md5s as string[];
 }
@@ -719,14 +729,21 @@ export type VerifyResult = { code: 0; frames: number } | { code: 1; line: string
 export function verifyCut(dir: string): VerifyResult {
   const rec = readCutRecord(dir);
   const ffmpeg = systemFfmpeg("verify");
-  const files: [string, string, string][] = rec.beats.map((b) => [b.segment, path.join(dir, "seg", b.segment), b.segment_sha256]);
+  const segDir = path.join(dir, "seg");
+  let segOk = false;
+  try {
+    segOk = fs.lstatSync(segDir).isDirectory();
+  } catch {
+    segOk = false;
+  }
+  const files: [string, string, string][] = rec.beats.map((b) => [b.segment, path.join(segDir, b.segment), b.segment_sha256]);
   files.push([rec.picture.file, path.join(dir, rec.picture.file), rec.picture.sha256]);
   for (const [name, file, want] of files) {
-    const sha = plainSha(file);
+    const sha = name !== rec.picture.file && !segOk ? null : plainSha(file);
     if (sha === null) return { code: 1, line: `FRAMES-DIFFER file=${name} why=missing` };
     if (sha !== want) return { code: 1, line: `FRAMES-DIFFER file=${name} why=sha256` };
   }
-  const c = compareFrames(ffmpeg, path.join(dir, "seg"), path.join(dir, rec.picture.file), rec.beats, rec.picture.frames);
+  const c = compareFrames(ffmpeg, segDir, path.join(dir, rec.picture.file), rec.beats, rec.picture.frames);
   return c.ok ? { code: 0, frames: c.frames } : { code: 1, line: c.line };
 }
 
@@ -1100,14 +1117,14 @@ function assemble(o: Assemble): { lines: string[]; record: CutRecord } {
     for (const p of plans) {
       const file = path.join(segDir, p.segment);
       const copy = o.copies.get(p.n);
-      if (p.kind === "screen") {
-        // a screen beat is a byte copy of the screen mp4 film:screens built: it is not encoded again
-        fs.copyFileSync(p.files.screen as string, file);
-      } else if (copy === undefined) {
-        encodeSegment(o.ffmpeg, film, p, o.tags, file);
-      } else {
+      if (copy !== undefined) {
         fs.copyFileSync(copy.file, file);
         if (contactSheet.sha256File(file) !== copy.sha) throw new Refusal("from-changed", `${p.segment} of --from is not the segment of its record`);
+      } else if (p.kind === "screen") {
+        // a screen beat is a byte copy of the screen mp4 film:screens built: it is not encoded again
+        fs.copyFileSync(p.files.screen as string, file);
+      } else {
+        encodeSegment(o.ffmpeg, film, p, o.tags, file);
       }
       const sha = contactSheet.sha256File(file);
       lines.push(`film-cut beat=${p.n} kind=${p.kind} frames=${p.frames} sha256=${sha}`);

@@ -101,7 +101,7 @@ export function pngBytes(w: number, h: number, bitDepth: number, colorType: numb
 }
 
 /** An 8-bit RGB or RGBA picture (RGBA when the first pixel has a fourth value). */
-export function picture(w: number, h: number, pixel: (x: number, y: number) => number[]): Buffer {
+function picture(w: number, h: number, pixel: (x: number, y: number) => number[]): Buffer {
   const ch = pixel(0, 0).length;
   const row = 1 + w * ch;
   const raw = Buffer.alloc(h * row);

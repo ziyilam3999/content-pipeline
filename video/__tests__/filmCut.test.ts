@@ -95,14 +95,7 @@ function ready(o: Parameters<typeof makeWorld>[0] = {}): CutWorld {
   return w;
 }
 
-/** Every run of the tool made by this file, with the test that made it. */
-const runs: Any[] = [];
-
-function run(argv: string[], replay = true): CliResult {
-  const r = filmCut.runFilmCut(argv);
-  runs.push({ test: expect.getState().currentTestName, argv, code: r.code, out: r.out, err: r.err, replay });
-  return r;
-}
+const run = (argv: string[]): CliResult => filmCut.runFilmCut(argv);
 
 /** The input flags the four beats need: the papers of the clips, the captions, the logo, the pill. */
 const flags = (w: CutWorld, o: { watermark?: boolean; spend?: boolean; look?: boolean } = {}): string[] => [
@@ -115,8 +108,8 @@ const flags = (w: CutWorld, o: { watermark?: boolean; spend?: boolean; look?: bo
   ...(o.watermark === false ? [] : ["--watermark", w.pill]),
 ];
 
-const buildTo = (w: CutWorld, out: string, spec = w.spec, extra: string[] = flags(w), replay = true): CliResult =>
-  run(["build", "--spec", spec, "--clips", w.clips, "--screens", w.screens, "--out", out, ...extra], replay);
+const buildTo = (w: CutWorld, out: string, spec = w.spec, extra: string[] = flags(w)): CliResult =>
+  run(["build", "--spec", spec, "--clips", w.clips, "--screens", w.screens, "--out", out, ...extra]);
 const build = (w: CutWorld, extra: string[] = flags(w), spec = w.spec): CliResult => buildTo(w, w.out, spec, extra);
 const verify = (dir: string): CliResult => run(["verify", "--cut", dir]);
 const recut = (w: CutWorld, from: string, out: string, beats: number[], spec = w.spec, extra: string[] = flags(w)): CliResult =>
@@ -405,6 +398,17 @@ describe("(2) verify", () => {
     fs.rmSync(re);
   }, /^FRAMES-DIFFER file=made-up-film\.picture\.mp4 why=sha256\n$/);
 
+  arm("the picture cut short by one beat", (c) => {
+    const list = path.join(c, "list.txt");
+    fs.writeFileSync(list, `ffconcat version 1.0\n${[1, 2, 3].map((n) => `file 'seg/beat-${n}.mp4'`).join("\n")}\n`);
+    const short = path.join(c, "short.mp4");
+    ff(["-f", "concat", "-safe", "0", "-i", list, "-map", "0:v:0", "-c", "copy", short]);
+    fs.rmSync(list);
+    expect(probe(short).nb_read_frames).toBe("15");
+    fs.copyFileSync(short, path.join(c, PICTURE));
+    fs.rmSync(short);
+  }, /^FRAMES-DIFFER file=made-up-film\.picture\.mp4 why=sha256\n$/);
+
   arm("the picture cut short by one beat, with the record's picture sha256 edited to match it", (c) => {
     const list = path.join(c, "list.txt");
     fs.writeFileSync(list, `ffconcat version 1.0\n${[1, 2, 3].map((n) => `file 'seg/beat-${n}.mp4'`).join("\n")}\n`);
@@ -436,7 +440,7 @@ describe("(2) verify", () => {
     });
   }, /^FRAMES-DIFFER frame=(5|6|7|8|9|10) beat=2 picture=[0-9a-f]{32} segment=[0-9a-f]{32}\n$/);
 
-  posixTest("(2) a segment replaced by a symlink to its own old bytes reads as missing", () => {
+  ffTest("(2) a segment replaced by a symlink to its own old bytes reads as missing", () => {
     const copy = cloneCut(w.out);
     const seg = path.join(copy, "seg", "beat-2.mp4");
     const away = path.join(copy, "away.mp4");
@@ -506,6 +510,8 @@ describe("(3) the record reader", () => {
     ],
     ["a beat of 0 frames", (d) => editRecord(d, (r) => { r.beats[1].frames = 0; }), "frames"],
     ["a beat n used twice", (d) => editRecord(d, (r) => { r.beats[1].n = 1; }), "used twice"],
+    ["a start_frame that does not follow the beat before", (d) => editRecord(d, (r) => { r.beats[1].start_frame = 4; }), "start_frame"],
+    ["an inputs list with the sha256 of a pill on a beat that has no pill", (d) => editRecord(d, (r) => { r.beats[1].inputs.watermark_sha256 = "e".repeat(64); }), "inputs"],
   ];
   test.each(arms)("(3) verify refuses record-bad for %s", (_name, edit, detail) => {
     const dir = fakeCut();
@@ -552,34 +558,39 @@ describe("(4) the paid clip gate", () => {
   /** A spend file of the world's folder with these lines. */
   const spendFile = (w: CutWorld, name: string, lines: unknown[]): string => writeLines(w.spend, name, lines);
 
-  type Arm = [string, (w: CutWorld) => string[], string, string?];
+  /** A hostile input of the gate: the flags added after those of a build, the code word it refuses and a word of its line. */
+  interface Arm {
+    name: string;
+    make: (w: CutWorld) => string[];
+    code: string;
+    detail?: string;
+  }
   const arms: Arm[] = [
-    ["no --spend with a clip beat", () => [], "spend-missing", "spend-missing"],
-    [
-      "a spend file with no final newline",
-      (w) => {
+    { name: "no --spend with a clip beat", make: () => [], code: "spend-missing" },
+    {
+      name: "a spend file with no final newline",
+      make: (w) => {
         const file = path.join(w.root, "no-newline.jsonl");
         fs.writeFileSync(file, JSON.stringify(outcomeLine(sha1(w))));
         return [...look(w), ...spend(w, file)];
       },
-      "spend-unreadable",
-      "no final newline",
-    ],
-    ["a named spend file that is absent", (w) => [...look(w), ...spend(w, path.join(w.root, "nope.jsonl"))], "spend-unreadable", "cannot be read"],
-    ["the clip hash only on an outcome line of status failed", (w) => [...look(w), ...spend(w, spendFile(w, "failed.jsonl", [outcomeLine(sha1(w), { status: "failed" })]))], "not-in-spend", "not-in-spend"],
-    ["the clip hash only on a line of kind attempt", (w) => [...look(w), ...spend(w, spendFile(w, "attempt.jsonl", [outcomeLine(sha1(w), { kind: "attempt" })]))], "not-in-spend", "not-in-spend"],
-    ["the clip hash only on an ok outcome line of the still service", (w) => [...look(w), ...spend(w, spendFile(w, "still.jsonl", [outcomeLine(sha1(w), { service: STILL_SERVICE })]))], "spend-not-video", "spend-not-video"],
-    ["no look record", (w) => (noLooks(w), [...look(w), ...spend(w)]), "clip-not-looked", "clip-not-looked"],
-    ["no --clip-look option at all", (w) => spend(w), "clip-not-looked", "clip-not-looked"],
-    ["a look record of another checklist version", (w) => (writeClipLook(w.look, sha1(w), { checklist_version: "000000000000" }), [...look(w), ...spend(w)]), "clip-look-stale", "clip-look-stale"],
-    ["a clip-look/1 record", (w) => (writeClipLook(w.look, sha1(w), { schema: "clip-look/1" }), [...look(w), ...spend(w)]), "clip-look-stale", "clip-look-stale"],
+      code: "spend-unreadable",
+      detail: "no final newline",
+    },
+    { name: "a named spend file that is absent", make: (w) => [...look(w), ...spend(w, path.join(w.root, "nope.jsonl"))], code: "spend-unreadable", detail: "cannot be read" },
+    { name: "the clip hash only on an outcome line of status failed", make: (w) => [...look(w), ...spend(w, spendFile(w, "failed.jsonl", [outcomeLine(sha1(w), { status: "failed" })]))], code: "not-in-spend" },
+    { name: "the clip hash only on a line of kind attempt", make: (w) => [...look(w), ...spend(w, spendFile(w, "attempt.jsonl", [outcomeLine(sha1(w), { kind: "attempt" })]))], code: "not-in-spend" },
+    { name: "the clip hash only on an ok outcome line of the still service", make: (w) => [...look(w), ...spend(w, spendFile(w, "still.jsonl", [outcomeLine(sha1(w), { service: STILL_SERVICE })]))], code: "spend-not-video" },
+    { name: "no look record", make: (w) => (noLooks(w), [...look(w), ...spend(w)]), code: "clip-not-looked" },
+    { name: "no --clip-look option at all", make: (w) => spend(w), code: "clip-not-looked" },
+    { name: "a look record of another checklist version", make: (w) => (writeClipLook(w.look, sha1(w), { checklist_version: "000000000000" }), [...look(w), ...spend(w)]), code: "clip-look-stale" },
+    { name: "a clip-look/1 record", make: (w) => (writeClipLook(w.look, sha1(w), { schema: "clip-look/1" }), [...look(w), ...spend(w)]), code: "clip-look-stale" },
   ];
 
-  test.each(arms)("(4) %s refuses %s before the first encode, and the out folder is as it was", (_name, extra, code, detail) => {
+  test.each(arms)("(4) $name refuses $code before the first encode, and the out folder is as it was", (a) => {
     const w = gateWorld();
     const before = snap(w.out);
-    const r = run([...gateFlags(w), ...extra(w)]);
-    refused(r, code, detail);
+    refused(run([...gateFlags(w), ...a.make(w)]), a.code, a.detail);
     expect(snap(w.out)).toEqual(before);
   });
 
@@ -588,10 +599,22 @@ describe("(4) the paid clip gate", () => {
     noLooks(w);
     const spy = jest.spyOn(contactSheet, "hasSystemFfmpeg").mockReturnValue(false);
     try {
-      refused(run([...gateFlags(w), ...look(w), ...spend(w)], false), "clip-not-looked");
+      refused(run([...gateFlags(w), ...look(w), ...spend(w)]), "clip-not-looked");
     } finally {
       spy.mockRestore();
     }
+  });
+
+  test("(4) with no system ffmpeg a build whose clip shows its papers refuses ffmpeg-missing, and the out folder is as it was", () => {
+    const w = gateWorld();
+    const before = snap(w.out);
+    const spy = jest.spyOn(contactSheet, "hasSystemFfmpeg").mockReturnValue(false);
+    try {
+      refused(run([...gateFlags(w), ...look(w), ...spend(w)]), "ffmpeg-missing", "ffmpeg-missing");
+    } finally {
+      spy.mockRestore();
+    }
+    expect(snap(w.out)).toEqual(before);
   });
 
   test("(4) the spend lines are read by the same reader as clip:edit, and a video service is one of the AI video group", () => {
@@ -705,6 +728,7 @@ describe("(5) the shape of the inputs", () => {
     ["an fps of 0.5", (w) => [spec(w, (v) => { v.film.fps = 0.5; }), flags(w)], "fps-bad"],
     ["a card beat with no --card-logo", (w) => [w.spec, without(flags(w), "--card-logo")], "card-logo-missing"],
     ["watermark true on a clip beat with no --watermark", (w) => [w.spec, without(flags(w), "--watermark")], "watermark-missing", "watermark-missing 4"],
+    ["watermark of another type on a clip beat", (w) => [spec(w, (v) => { v.beats[3].watermark = "yes"; }), flags(w)], "spec-invalid", "watermark"],
     [
       "a spec that fails film:spec check",
       (w) => [spec(w, (v) => { v.beats[1].source = "no-such-clip"; }), flags(w)],
@@ -762,23 +786,33 @@ describe("(5) the shape of the inputs", () => {
       writeLines(w.spend, "outcomes.jsonl", [...lines, outcomeLine(s)]);
       writeClipLook(w.look, s);
     };
+    /** A build that stopped at a probe: the refusal is the one wanted, and the out folder holds nothing, not a staging folder. */
+    const stopped = (w: CutWorld, r: CliResult, code: string, detail: string): void => {
+      refused(r, code, detail);
+      expect(fs.readdirSync(w.out)).toEqual([]);
+    };
 
-    ffTest("(5) a clip of text bytes with its papers refuses clip-bad before the staging folder exists", () => {
+    ffTest("(5) a clip of text bytes with its papers refuses clip-bad at the probe, before the staging folder exists", () => {
       const w = ready();
       const text = "made-up bytes of a clip, not a video";
       fs.writeFileSync(clip1(w), text);
       papersFor(w, sha(text));
-      const before = snap(w.out);
-      refused(build(w), "clip-bad", "clip-bad clip-1");
-      expect(snap(w.out)).toEqual(before);
-      expect(fs.existsSync(path.join(w.out, ".film-cut.part"))).toBe(false);
+      stopped(w, build(w), "clip-bad", "clip-bad clip-1");
+    });
+
+    ffTest("(5) a clip turned by a display matrix refuses clip-bad: film:cut reads no display matrix", () => {
+      const w = ready();
+      const turned = path.join(w.root, "turned.mp4");
+      ff(["-display_rotation", "90", "-i", clip1(w), "-c", "copy", turned]);
+      const bytes = fs.readFileSync(turned);
+      fs.writeFileSync(clip1(w), bytes);
+      papersFor(w, sha(bytes));
+      stopped(w, build(w), "clip-bad", "is turned by");
     });
 
     ffTest("(5) a clip with fewer frames than its beat refuses clip-short", () => {
       const w = ready();
-      const before = snap(w.out);
-      refused(build(w, flags(w), spec(w, (v) => { v.beats[1].source = "short"; })), "clip-short", "clip-short short");
-      expect(snap(w.out)).toEqual(before);
+      stopped(w, build(w, flags(w), spec(w, (v) => { v.beats[1].source = "short"; })), "clip-short", "clip-short short");
     });
 
     /** The built screen of the world encoded again under another size or rate, in a new --screens folder. */
@@ -792,48 +826,41 @@ describe("(5) the shape of the inputs", () => {
     ffTest("(5) a screen mp4 of another size refuses screen-shape", () => {
       const w = ready();
       expect(probe(rescreen(w, `scale=${W + 4}:${H}`, "wide")).width).toBe(W + 4);
-      refused(build(w), "screen-shape", "screen-shape screen home of beat 3 is");
+      stopped(w, build(w), "screen-shape", "screen-shape screen home of beat 3 is");
     });
 
     ffTest("(5) a screen mp4 of another rate refuses screen-shape", () => {
       const w = ready();
       expect(probe(rescreen(w, "fps=12", "rate")).r_frame_rate).toBe("12/1");
-      refused(build(w), "screen-shape", "screen-shape screen home of beat 3 runs at 12/1");
+      stopped(w, build(w), "screen-shape", "screen-shape screen home of beat 3 runs at 12/1");
     });
 
     ffTest("(5) a screen mp4 one frame longer than its beat refuses screen-long", () => {
       const w = ready({ screens: [{ ...HOME(), steps: [{ png: "dark.png", seconds: 0.2 }, { png: "warm.png", seconds: 0.3 }] }] });
       expect(probe(path.join(w.screens, "home.mp4")).nb_read_frames).toBe("5");
-      const before = snap(w.out);
-      refused(build(w), "screen-long", "screen-long 3");
-      expect(snap(w.out)).toEqual(before);
+      stopped(w, build(w), "screen-long", "screen-long 3");
     });
 
     ffTest("(5) a screen mp4 one frame shorter than its beat refuses screen-short", () => {
       const w = ready({ screens: [{ ...HOME(), steps: [{ png: "dark.png", seconds: 0.2 }, { png: "warm.png", seconds: 0.1 }] }] });
       expect(probe(path.join(w.screens, "home.mp4")).nb_read_frames).toBe("3");
-      const before = snap(w.out);
-      refused(build(w), "screen-short", "screen-short 3");
-      expect(snap(w.out)).toEqual(before);
+      stopped(w, build(w), "screen-short", "screen-short 3");
     });
 
     ffTest("(5) two screen beats on one screen with different seconds: the beat whose frames are not the mp4's refuses", () => {
       const w = ready();
-      const before = snap(w.out);
       // home holds 4 frames: beat 3 (0.4 s) fits, beat 5 of 0.5 s asks for more than the mp4 holds, and beat 5 of 0.3 s for fewer
       const five = (v: Any, seconds: number): void => {
         v.beats.push({ n: 5, kind: "screen", source: "home", seconds });
       };
-      refused(build(w, flags(w), spec(w, (v) => five(v, 0.3))), "screen-long", "screen-long 5");
-      expect(snap(w.out)).toEqual(before);
-      refused(build(w, flags(w), spec(w, (v) => five(v, 0.5))), "screen-short", "screen-short 5");
-      expect(snap(w.out)).toEqual(before);
+      stopped(w, build(w, flags(w), spec(w, (v) => five(v, 0.3))), "screen-long", "screen-long 5");
+      stopped(w, build(w, flags(w), spec(w, (v) => five(v, 0.5))), "screen-short", "screen-short 5");
     });
 
     ffTest("(5) a screen mp4 of made-up bytes refuses screen-shape at the probe", () => {
       const w = ready();
       fs.writeFileSync(path.join(w.screens, "home.mp4"), "made-up bytes, not a video");
-      refused(build(w), "screen-shape", "screen-shape screen home of beat 3 cannot be read");
+      stopped(w, build(w), "screen-shape", "screen-shape screen home of beat 3 cannot be read");
     });
   });
 });
@@ -921,7 +948,7 @@ describe("(6) the out folder", () => {
         return { ...r, fields };
       });
       try {
-        refused(build(w, flags(w), w.spec, false), "seg-params", "extradata_hash");
+        refused(build(w), "seg-params", "seg-params 1 extradata_hash");
         expect(spy).toHaveBeenCalled();
       } finally {
         spy.mockRestore();
@@ -930,14 +957,14 @@ describe("(6) the out folder", () => {
       expect(fs.readdirSync(w.out)).toEqual([]);
     });
 
-    posixTest("(6) an encode that fails refuses encode-failed and leaves no mp4, no record, no seg and no staging folder", () => {
+    ffTest("(6) an encode that fails refuses encode-failed and leaves no mp4, no record, no seg and no staging folder", () => {
       const w = ready();
       const fake = path.join(w.root, "fake-ffmpeg");
       fs.writeFileSync(fake, "#!/bin/sh\nexit 1\n");
       fs.chmodSync(fake, 0o755);
       const spy = jest.spyOn(contactSheet, "resolveSystemFfmpeg").mockReturnValue(fake);
       try {
-        refused(build(w, flags(w), w.spec, false), "encode-failed", "encode-failed beat-1.mp4");
+        refused(build(w), "encode-failed", "encode-failed beat-1.mp4");
       } finally {
         spy.mockRestore();
       }
@@ -1027,23 +1054,34 @@ describe("(7) recut", () => {
 
   ffTest("(7) the paid clip gate runs on a recut beat: a new clip with no look record refuses clip-not-looked", () => {
     const spec = specOf((v) => { v.beats[1].source = "clip-3"; });
-    // the look record of clip-3 is removed and stays removed: the world is read by no later arm that needs it
-    fs.rmSync(path.join(w.look, `${w.clipSha["clip-3.mp4"]}.cliplook.json`));
-    const out = tmp("recut");
-    refused(recut(w, w.out, out, [2], spec), "clip-not-looked", "clip-not-looked");
-    expect(fs.readdirSync(out)).toEqual([]);
-    expect(snap(w.out)).toEqual(fromSnap);
+    // the look record of clip-3 is gone for this case and is put back after it
+    const look = path.join(w.look, `${w.clipSha["clip-3.mp4"]}.cliplook.json`);
+    fs.rmSync(look);
+    try {
+      const out = tmp("recut");
+      refused(recut(w, w.out, out, [2], spec), "clip-not-looked", "clip-not-looked");
+      expect(fs.readdirSync(out)).toEqual([]);
+      expect(snap(w.out)).toEqual(fromSnap);
+    } finally {
+      writeClipLook(w.look, w.clipSha["clip-3.mp4"]);
+    }
   });
 
   ffTest("(7) a beat not named whose clip file changed refuses beat-changed", () => {
     const file = path.join(w.clips, "clip-2.mp4");
+    const before = fs.readFileSync(file);
     // another clip under the same name: its bytes, and so its sha256, differ
     makeClip(file, COLOURS.clip3, 2);
-    expect(shaFile(file)).not.toBe(w.clipSha["clip-2.mp4"]);
-    const out = tmp("recut");
-    refused(recut(w, w.out, out, [2]), "beat-changed", "beat-changed 4");
-    expect(fs.readdirSync(out)).toEqual([]);
-    expect(snap(w.out)).toEqual(fromSnap);
+    try {
+      expect(shaFile(file)).not.toBe(w.clipSha["clip-2.mp4"]);
+      const out = tmp("recut");
+      refused(recut(w, w.out, out, [2]), "beat-changed", "beat-changed 4");
+      expect(fs.readdirSync(out)).toEqual([]);
+      expect(snap(w.out)).toEqual(fromSnap);
+    } finally {
+      // the clip of the world is the old one again
+      fs.writeFileSync(file, before);
+    }
   });
 
   ffTest("(7) a --from segment whose sha256 is not the old record's refuses from-changed", () => {
@@ -1315,17 +1353,3 @@ describe("(10) the doc and the usual checks", () => {
     });
   });
 });
-
-// TEMPORARY (not committed): replays each hostile run of this file against the built tool
-test("TABLE", () => {
-  const rows: string[] = [];
-  for (const e of runs) {
-    if (e.code === 0 || e.replay === false || e.test === undefined || e.test.startsWith("TABLE")) continue;
-    const r = spawnSync(process.execPath, [path.join(REPO, "node_modules", "tsx", "dist", "cli.mjs"), "tools/filmCut.ts", ...e.argv], { cwd: REPO, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, timeout: 600000 });
-    let line = `${r.stderr}${r.stdout}`.trimEnd().split("\n")[0];
-    for (const d of [...made, os.tmpdir()].sort((a, b) => b.length - a.length)) line = line.split(d).join("<tmp>");
-    rows.push(`${e.test} => exit ${r.status}: ${line}`);
-  }
-  expect(rows.length).toBeGreaterThan(60);
-  expect("").toBe(rows.join("\n"));
-}, 1800000);
