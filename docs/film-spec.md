@@ -334,6 +334,7 @@ Writing the plan files from the spec; reading the storyboard markdown; the facts
 the checks of the screens[] items beyond `id` and `car_text` (they are in `film:screens`,
 `docs/film-screens.md`); building `clip-inset` in `film:cut`;
 reading or writing the spend file.
+The cut of the beats to one picture, with the rules `film:cut` adds to them, is in `docs/film-cut.md`.
 
 Not in A70: fixing video 1 (re-made stills or clips, a new ending shot); a pixel check of colour or
 bays in a made still or clip; reading app screen text from the screen harness, an open gap with
