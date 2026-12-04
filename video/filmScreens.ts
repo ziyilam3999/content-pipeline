@@ -113,16 +113,20 @@ export type FlickerFault =
 /**
  * The faults of the flicker rule on the steps of one screen. In each hold, each frame is
  * compared with the first frame of the hold. Two holds in a row are compared by their source
- * strips; a step marked moves ends the run, whether it sits between the two holds or is one of
- * them (a scroll of half a second moves the picture). A short step not marked moves keeps the run.
+ * strips. A step marked moves ends the run only where it sits between the two holds: the mark
+ * of a hold itself is not read by the pair rule, so that hold is compared with the hold before
+ * it and with the hold after it. A short step not marked moves keeps the run.
  */
 export function flickerFaults(steps: readonly RuleStep[]): FlickerFault[] {
   const out: FlickerFault[] = [];
   let lastHold: number | null = null;
   let moved = false;
   steps.forEach((s, k) => {
-    if (s.moves) moved = true;
-    if (!isHold(s.seconds)) return;
+    if (!isHold(s.seconds)) {
+      // a short step: its mark alone is read, and it ends the run of the two holds it sits between
+      if (s.moves) moved = true;
+      return;
+    }
     if (lastHold !== null && !moved) {
       const changed = stripChanged(steps[lastHold].source, s.source);
       if (changed > 0) out.push({ kind: "png-pair", first: lastHold, second: k, changed });
@@ -135,8 +139,9 @@ export function flickerFaults(steps: readonly RuleStep[]): FlickerFault[] {
         break;
       }
     }
+    // a hold starts the next pair, whatever its own mark
     lastHold = k;
-    moved = s.moves;
+    moved = false;
   });
   return out;
 }

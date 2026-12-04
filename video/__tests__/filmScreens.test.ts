@@ -805,20 +805,29 @@ describe("check", () => {
 describe("(9) the PNG rule between holds", () => {
   const hold = (source: Uint8Array, extra: Partial<{ seconds: number; moves: boolean }> = {}): RuleStepLike => ({ frames: [source], source, seconds: 0.5, moves: false, ...extra });
 
-  test("(9) two holds in a row whose source strips differ fail, and a step marked moves between them passes", () => {
+  test("(9) two holds in a row whose source strips differ fail; only a step marked moves between them ends the pair", () => {
     const a = new Uint8Array(60).fill(100);
     const b = Uint8Array.from(a);
     b[10] = 140;
     b[11] = 140;
-    expect(flickerFaults([hold(a), hold(b)])).toEqual([{ kind: "png-pair", first: 0, second: 1, changed: 2 }]);
-    expect(flickerFaults([hold(a), hold(b, { moves: true })])).toEqual([]);
+    const pair = [{ kind: "png-pair", first: 0, second: 1, changed: 2 }];
+    expect(flickerFaults([hold(a), hold(b)])).toEqual(pair);
+    // the mark on a hold is not read by the pair rule: nothing sits between the two holds
+    expect(flickerFaults([hold(a), hold(b, { moves: true })])).toEqual(pair);
+    expect(flickerFaults([hold(a, { moves: true }), hold(b)])).toEqual(pair);
+    expect(flickerFaults([hold(a, { moves: true }), hold(b, { moves: true })])).toEqual(pair);
     // a short step not marked moves keeps the run
     expect(flickerFaults([hold(a), hold(b, { seconds: 0.2 }), hold(b)])).toEqual([{ kind: "png-pair", first: 0, second: 2, changed: 2 }]);
     expect(flickerFaults([hold(a), hold(b, { seconds: 0.2, moves: true }), hold(b)])).toEqual([]);
     // three holds that agree pass
     expect(flickerFaults([hold(a), hold(a), hold(a)])).toEqual([]);
-    // a hold marked moves still holds still frame after frame, and ends the run before the next hold
-    expect(flickerFaults([{ frames: [a, b], source: b, seconds: 0.5, moves: true }, hold(a)])).toEqual([{ kind: "frame", step: 0, frame: 1, changed: 2 }]);
+    // a hold marked moves still holds still frame after frame, and is compared with the next hold
+    expect(flickerFaults([{ frames: [a, b], source: b, seconds: 0.5, moves: true }, hold(a)])).toEqual([
+      { kind: "frame", step: 0, frame: 1, changed: 2 },
+      ...pair,
+    ]);
+    // until a step marked moves sits between them
+    expect(flickerFaults([{ frames: [a, b], source: b, seconds: 0.5, moves: true }, hold(a, { seconds: 0.2, moves: true }), hold(a)])).toEqual([{ kind: "frame", step: 0, frame: 1, changed: 2 }]);
   });
 
   test("(9) two PNGs that differ only outside the strip pass; a block inside it fails", () => {
@@ -835,7 +844,7 @@ describe("(9) the PNG rule between holds", () => {
     expect((faults[0] as { changed: number }).changed).toBe(800);
   });
 
-  ffTest("(9) a build of two holds with different strips fails on the png pair, with moves it passes", () => {
+  ffTest("(9) a build of two holds with different strips fails on the png pair; with a moves step between them it passes", () => {
     const w = world();
     const file = path.join(w.out, "home.mp4");
     const run = (steps: Any[]): CliResult => {
@@ -850,7 +859,15 @@ describe("(9) the PNG rule between holds", () => {
     expect(pair.code).toBe(1);
     expect(pair.out).toMatch(/^FAIL flicker home png-pair 0-1 changed \d+\n$/);
     expect(pair.out).not.toContain("step ");
-    expect(run([{ png: "dark.png", seconds: 0.5 }, { png: "twin.png", seconds: 0.4, moves: true }]).out).toBe("PASS flicker home\n");
+    // a mark on one of the two holds does not end the run: they are still a pair
+    for (const steps of [
+      [{ png: "dark.png", seconds: 0.5 }, { png: "twin.png", seconds: 0.4, moves: true }],
+      [{ png: "dark.png", seconds: 0.5, moves: true }, { png: "twin.png", seconds: 0.4 }],
+    ]) {
+      const marked = run(steps);
+      expect(marked.code).toBe(1);
+      expect(marked.out).toMatch(/^FAIL flicker home png-pair 0-1 changed \d+\n$/);
+    }
     expect(run([{ png: "dark.png", seconds: 0.5 }, { png: "twin.png", seconds: 0.2, moves: true }, { png: "twin.png", seconds: 0.4 }]).out).toBe("PASS flicker home\n");
     // a 0.2 s step not marked moves keeps the run
     const kept = run([{ png: "dark.png", seconds: 0.5 }, { png: "warm.png", seconds: 0.2 }, { png: "twin.png", seconds: 0.4 }]);

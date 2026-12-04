@@ -42,6 +42,7 @@ written under a staging name and renamed, and a failed encode removes what it wr
   - `png`: the step picture, a path under `--png`.
   - `seconds`: a number above 0 that makes at least one frame.
   - `moves`: optional, `true` when the screen moves in this step (a scroll, a sheet closing).
+    Rule 2 below reads it, on a step that sits between two holds.
 - `flicker_strip_y`: a whole number. The strip is the rows `y` to `y + 59` of the frame.
 - `car_text`: as in `docs/film-spec.md`. This tool does not read it.
 
@@ -87,12 +88,13 @@ system ffmpeg). The rule is one function over luma strips, `flickerFaults` of
    `k` is counted from 0, and `n` is the first changed frame of the hold, counted from 0.
 2. Two holds in a row are compared by the strips of their source PNGs: 0 changed pixels. A
    difference fails even when each mp4 hold passes: `FAIL flicker <id> png-pair <k1>-<k2> changed <px>`.
-   A step marked `moves` ends the run, whether it sits between the two holds or is one of them
-   (a scroll of half a second moves the picture). A short step not marked `moves` (a tap ring of
-   0.2 s) keeps the run.
+   Only a step marked `moves` that sits between the two holds ends the run: the holds on each
+   side of it are not a pair. A short step not marked `moves` (a tap ring of 0.2 s) keeps the run.
 
 A step of exactly 0.3 s at 30 fps (9 frames) is a hold. A step marked `moves` that is 0.3 s or
-longer is a hold too, and rule 1 holds for it.
+longer is a hold too: rule 1 holds for it, and by rule 2 it is a pair with the hold before it and
+with the hold after it. The mark on a hold itself ends no run, as in the v2 script, where the
+moving-name reset sits in the not-a-hold branch alone.
 
 Known limit: a change outside the strip passes. The strip is where the buttons of the app screen
 sit; what moves above it is for the eye.
