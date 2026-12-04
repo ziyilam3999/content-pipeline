@@ -355,7 +355,7 @@ describe("tools/testNames.ts", () => {
       expect(Object.keys(map).filter((k) => map[k].includes("test-names")).length).toBeGreaterThan(20);
     });
 
-    it("installs nothing and can be started by the engine", () => {
+    it("installs nothing at all", () => {
       if (win32) return;
       const script = fs.readFileSync(path.join(REPO, "gates", "test-names.sh"), "utf8");
       expect(script).not.toMatch(/npm (ci|install)|npx /);
