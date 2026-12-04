@@ -22,12 +22,15 @@
     { "id": "seeker-car", "role": "seeker", "colour": "red", "body": "hatchback" }
   ],
   "car_park": { "layout": "straight-rows" },
+  "place_refs": { "car-park": { "still": "no-car-a" } },
+  "cast": [{ "id": "example-giver", "role": "giver", "name": "Example Giver", "ref_still": "car-a" }],
   "stills": [
     {
       "id": "car-a",
       "scene": "car",
       "place": "car-park",
       "cars": ["giver-car"],
+      "people": ["example-giver"],
       "driver_side": "right",
       "pillar_side": "left",
       "door_room": "yes",
@@ -39,6 +42,7 @@
       "scene": "no-car",
       "place": "car-park",
       "cars": [],
+      "people": [],
       "prompt": "Photorealistic empty walkway of an indoor car park, plain grey floor, soft grey daylight, portrait format. The parking bays are in straight rows side by side. No licence plate is visible on any car; no brand logos, badges or readable text anywhere.",
       "price_usd": 0.04
     }
@@ -49,6 +53,7 @@
       "start_still": "car-a",
       "place": "car-park",
       "cars": ["giver-car"],
+      "people": ["example-giver"],
       "prompt": "One continuous shot from the passenger footwell: the door opens slowly into the clear space beside the car; the giver's car is a white hatchback. The parking bays are in straight rows side by side. No text on screen.",
       "seconds": 5,
       "model": "example-model",
@@ -59,6 +64,7 @@
       "start_still": "car-a",
       "place": "car-park",
       "cars": ["giver-car"],
+      "people": ["example-giver"],
       "prompt": "One continuous shot from the passenger footwell: the door closes again; the giver's car is a white hatchback. The parking bays are in straight rows side by side. No text on screen.",
       "seconds": 5,
       "model": "example-model",

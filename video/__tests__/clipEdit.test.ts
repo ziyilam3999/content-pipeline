@@ -1515,7 +1515,7 @@ describe("clip:edit", () => {
 
   test("(36h) A70 a hand-written record with a no: clip-not-looked for the source", () => {
     const { f, before, spend } = gate();
-    writeClipLook(f.lookDir, f.aiSha256, { answers: { C1: "no", C2: "yes", C4: "yes", C5: "yes" } });
+    writeClipLook(f.lookDir, f.aiSha256, { answers: { C1: "no", C2: "yes", C3: "yes", C4: "yes", C5: "yes", C6: "yes", C7: "yes" } });
     expectLookRefused(applyPaper(f, [spend], { look: f.lookDir }), f, before, "clip-not-looked", "ai", f.aiSha256);
   });
 
@@ -1527,9 +1527,10 @@ describe("clip:edit", () => {
 
   test("(36j) A70 a record whose waived entry has no reason: clip-not-looked for the source; with a reason and a by name it passes the gate", () => {
     const { f, before, spend } = gate();
-    writeClipLook(f.lookDir, f.aiSha256, { answers: { C1: "yes", C2: "yes", C4: "waived", C5: "yes" }, waived: [NO_REASON] });
+    const seven = { C1: "yes", C2: "yes", C3: "yes", C4: "waived", C5: "yes", C6: "yes", C7: "yes" };
+    writeClipLook(f.lookDir, f.aiSha256, { answers: seven, waived: [NO_REASON] });
     expectLookRefused(applyPaper(f, [spend], { look: f.lookDir }), f, before, "clip-not-looked", "ai", f.aiSha256);
-    writeClipLook(f.lookDir, f.aiSha256, { answers: { C1: "yes", C2: "yes", C4: "waived", C5: "yes" }, waived: [{ ...NO_REASON, reason: "made-up text on screen" }] });
+    writeClipLook(f.lookDir, f.aiSha256, { answers: seven, waived: [{ ...NO_REASON, reason: "made-up text on screen" }] });
     const pass = applyPaper(f, [spend], { look: f.lookDir });
     expect(pass.err.startsWith("ffmpeg-missing:")).toBe(true); // past the gate, stopped by the missing ffmpeg
     expect(pass.err).not.toContain("clip-not-looked");
@@ -1537,10 +1538,21 @@ describe("clip:edit", () => {
 
   test("(36k) A70 a record made under the old lines (one word of one line changed) refuses clip-look-stale for the source", () => {
     const { f, before, spend } = gate();
-    const oldLines = CLIP_LINES.map((l, i) => (i === 2 ? { ...l, text: l.text.replace("badge", "emblem") } : l));
+    const oldLines = CLIP_LINES.map((l) => (l.id === "C4" ? { ...l, text: l.text.replace("badge", "emblem") } : l));
     const oldVersion = checklistVersion(oldLines);
     expect(oldVersion).not.toBe(passingClipLook(f.aiSha256).checklist_version);
     writeClipLook(f.lookDir, f.aiSha256, { checklist_version: oldVersion });
+    expectLookRefused(applyPaper(f, [spend], { look: f.lookDir }), f, before, "clip-look-stale", "ai", f.aiSha256);
+  });
+
+  test("(36l) A70 a clip-look/1 record (the four lines of ticket 8a) refuses clip-look-stale for the source: no ffmpeg run, --out as it was", () => {
+    const { f, before, spend } = gate();
+    // the record as ticket 8a wrote it: the four lines' version (docs/getspace-clip-look.md of 8a), no film, place or people
+    const four = "b583f9a1dcea";
+    writeClipLook(f.lookDir, f.aiSha256, { schema: "clip-look/1", checklist_version: four, answers: { C1: "yes", C2: "yes", C4: "yes", C5: "yes" } });
+    const raw = JSON.parse(fs.readFileSync(path.join(f.lookDir, `${f.aiSha256}.cliplook.json`), "utf8")) as Record<string, unknown>;
+    expect(raw.schema).toBe("clip-look/1");
+    expect(raw.checklist_version).toBe(four);
     expectLookRefused(applyPaper(f, [spend], { look: f.lookDir }), f, before, "clip-look-stale", "ai", f.aiSha256);
   });
 

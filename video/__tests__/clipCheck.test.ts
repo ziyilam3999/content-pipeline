@@ -12,6 +12,7 @@ import * as path from "path";
 import { buildGraph, runCli, type ClipEditSpec } from "../clipEdit";
 import { runCheckCli } from "../clipCheck";
 import * as clipLook from "../clipLook";
+import { checklistVersion } from "../clipLook";
 import {
   OTHER_ATTEMPT,
   STILL_SERVICE,
@@ -805,6 +806,26 @@ describe("clip:edit check", () => {
     expect(r.err).not.toContain("output-missing");
   }
 
+  test("(58c) A70 hand-written clip-look/2 records of the current version that break the reference rule refuse clip-not-looked", () => {
+    const { f, spec, extra } = paper();
+    const all = { C1: "yes", C2: "yes", C3: "yes", C4: "yes", C5: "yes", C6: "yes", C7: "yes" };
+    const hostile: [string, Record<string, unknown>][] = [
+      ["na on C3 with a place reference", { place: "car-park", place_ref_sha256: "ab".repeat(32), answers: { ...all, C3: "na" } }],
+      ["na on C7 with a place reference", { place: "car-park", place_ref_sha256: "ab".repeat(32), answers: { ...all, C7: "na" } }],
+      ["na on C6 with a person", { people: ["p1"], cast_ref_sha256: { p1: "cd".repeat(32) }, answers: { ...all, C6: "na" } }],
+      ["place car-park with no place reference", { place: "car-park" }],
+      ["no film", { film: "" }],
+      ["people that are not a list", { people: "p1" }],
+    ];
+    for (const [named, over] of hostile) {
+      writeClipLook(f.lookDir, f.aiSha256, over);
+      const r = check(spec, f.clipsDir, f.outDir, [...extra, "--clip-look", f.lookDir]);
+      expect([named, r.code]).toEqual([named, 2]);
+      expect([named, r.out]).toEqual([named, ""]);
+      expect(r.err.split("\n").filter((l) => l !== "")).toEqual([expect.stringMatching(/^clip-not-looked: source ai sha256=/)]);
+    }
+  });
+
   test("(56) A70 check without --clip-look on a spec with an ai-clip source is refused with clip-not-looked before any part line is printed", () => {
     const { f, spec, extra } = paper();
     expectLookRefused(check(spec, f.clipsDir, f.outDir, extra), "clip-not-looked", f);
@@ -824,6 +845,26 @@ describe("clip:edit check", () => {
     writeClipLook(f.lookDir, f.aiSha256);
     const past = check(spec, f.clipsDir, f.outDir, [...extra, "--clip-look", f.lookDir]);
     expectRefused(past, "output-missing"); // the gate passed: the mp4 is looked for next
+  });
+
+  test("(58b) A70 check with a clip-look/1 record (the four lines of ticket 8a) is refused with clip-look-stale; no part line, no ffmpeg run", () => {
+    const { f, spec, extra } = paper();
+    const before = list(f.outDir);
+    writeClipLook(f.lookDir, f.aiSha256, { schema: "clip-look/1", answers: { C1: "yes", C2: "yes", C4: "yes", C5: "yes" } });
+    const r = check(spec, f.clipsDir, f.outDir, [...extra, "--clip-look", f.lookDir]);
+    expect(r.code).toBe(2);
+    expect(r.out).toBe("");
+    expect(r.err.split("\n").filter((l) => l !== "")).toEqual([expect.stringMatching(/^clip-look-stale: source ai sha256=/)]);
+    expect(r.err).not.toContain("PASS");
+    expect(list(f.outDir)).toEqual(before);
+    // a record of the current lines under the old version of the four lines is stale the same way
+    const four = checklistVersion(
+      ["No car door or other moving part touches another car, a pillar or a wall in any frame.", "Each car keeps the colour and body the film spec gives it in every frame.", "No logo, badge, readable text or readable licence plate shows, and no real person is shown, in any frame.", "Every car body stays whole in every frame: nothing shows through it and no part is missing."].map(
+        (text, i) => ({ id: ["C1", "C2", "C4", "C5"][i], text, na: "car-only" as const }),
+      ),
+    );
+    writeClipLook(f.lookDir, f.aiSha256, { checklist_version: four });
+    expect(check(spec, f.clipsDir, f.outDir, [...extra, "--clip-look", f.lookDir]).err).toMatch(/^clip-look-stale: /);
   });
 
   test("(59) A70 one verdict: apply and check call checkClipLook once per ai-clip source, in spec order; a spec with recorded-clip sources only calls it not once", () => {

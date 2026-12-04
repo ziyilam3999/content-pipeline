@@ -176,7 +176,7 @@ A `--live` run from a still asks for the still's look record before it reads the
   (with `--last-still` also `runway: look last-still-sha256=<sha> ...`).
 - The attempt line holds `sent.look_version`, the checklist version of the record that let
   the still through, beside `sent.image_sha256`.
-- The six lines and the answers: `docs/getspace-still-look.md`.
+- The look lines, the na marks and the answers: `docs/getspace-still-look.md`.
 
 ## Spend cap
 

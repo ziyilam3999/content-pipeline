@@ -1,7 +1,8 @@
 # film spec: the one file of a film and its check (A69, A70)
 
 A `film-spec/1` file holds, for one video, the beats, the narration lines, the captions, the
-stills, the clips, the screens, the cars, the car park, the facts and the budget. `film:spec
+stills, the clips, the screens, the cars, the car park, the place references, the cast, the
+facts and the budget. `film:spec
 check` reads that one file and refuses it while something in it would cost money for a shot that
 cannot be used. The v2 story lived in a prose plan and four JSON files, so no one file could be
 checked before the spend.
@@ -14,6 +15,13 @@ a declared `car_park` layout; a prompt carries the clause of each car its shot s
 other colour in a colour phrase (see Known limits), and when `car_park` is declared carries the
 layout clause on a `car-park` shot and holds no clash word of the declared layout. The check reads
 the words of a prompt, not a picture.
+
+A71 adds the references (ask A70, on video 1: an ending hall unlike the opening aisle, a second
+made-up face, and a shot with an empty bay). From A71 on, each place a shot shows has one
+reference still (`place_refs`) and each made-up person of the film has one (`cast`); a still or a
+clip names the people it shows (`people`). The still look and the clip look set a shot beside those
+references (`docs/getspace-still-look.md`, `docs/getspace-clip-look.md`). The check reads the lists,
+not a picture.
 
 `still:edit` and `video:tryout` send the prompt of their OWN plan file, so a check of the spec
 alone does not reach the paid prompt. Two optional flags tie the spec to those plan files.
@@ -41,7 +49,7 @@ no key and does not open the spend file that `budget.ledger` names.
 ## The shape
 
 The top-level keys are `schema`, `film`, `budget`, `beats`, `lines`, `captions`, `stills`,
-`clips`, `screens`, `cars`, `car_park`, `facts`. Another top-level key refuses (`spec-invalid`).
+`clips`, `screens`, `cars`, `car_park`, `place_refs`, `cast`, `facts`. Another top-level key refuses (`spec-invalid`).
 
 - `schema` — `film-spec/1`.
 - `film` — `slug` (lower-case letters, digits and dash), `width`, `height`, `fps`, `max_seconds`:
@@ -60,13 +68,13 @@ The top-level keys are `schema`, `film`, `budget`, `beats`, `lines`, `captions`,
 - `lines[]` — `id`, `words`, `language`, `voice`. A line carries no price in `film-spec/1`.
 - `captions[]` — `id`, `text`.
 - `stills[]` — the stills whose prompt goes to an image model: `id`, `scene` (`car` or
-  `no-car`), `prompt`, `price_usd`, `place`, `cars`, and for `scene` `car`: `driver_side`
+  `no-car`), `prompt`, `price_usd`, `place`, `cars`, `people`, and for `scene` `car`: `driver_side`
   (`right`), `pillar_side` (`left` or `right`), `door_room` (`yes`). The three look fields are
   asked for a still whose `scene` is missing or outside the two as well: it may be a car still.
   A still made by hand has no entry here, so a clip that starts from one refuses with `ref-missing`
   (a named gap).
 - `clips[]` — `id`, `start_still` (a stills[] id), `prompt`, `seconds`, `model`, `price_usd`,
-  `place`, `cars`.
+  `place`, `cars`, `people`.
 - `screens[]` — this check reads the `id` of each item and, when it holds `car_text`, that list
   (see App screen text); a later ticket adds the rest.
 - `cars[]` — one item per car the film shows (A70):
@@ -79,11 +87,16 @@ The top-level keys are `schema`, `film`, `budget`, `beats`, `lines`, `captions`,
 - `car_park` — `{ "layout": "<one of the layouts below>" }` and no other key. The key is required
   when any still or clip has `place` `car-park`; whenever the key is present its `layout` is
   checked, car-park shot or none.
+- `place_refs` (A71) — one entry per place a shot shows, `{ "<place>": { "still": "<stills[] id>" } }`;
+  see Place and character references.
+- `cast` (A71) — one item per made-up person the film shows; see Place and character references.
 - `facts[]` — this check does not read it; a later ticket adds the facts timeline rule.
 
 `place` of a still or a clip (A70) — `car-park` or `other`. `cars` of a still or a clip — the
 cars[] ids of the cars the picture shows, each id once; `[]` when the picture shows none. A still
-of `scene` `car` names at least one car; a still of `scene` `no-car` names none.
+of `scene` `car` names at least one car; a still of `scene` `no-car` names none. `people` of a still
+or a clip (A71) — the cast ids of the people the picture shows, each id once; `[]` when the picture
+shows none.
 
 `film:cut` does not build the `clip-inset` kind yet; the spec may hold it and this check passes it.
 
@@ -103,7 +116,7 @@ The still prices, the clip prices and `reserve_usd` are summed as whole micro-US
 
 | Code word | The fault |
 | --- | --- |
-| `spec-invalid` | another schema; an unknown top-level key; a list that is not a list; an item with no id or an id used twice; a beat kind outside the four; `film.max_seconds` or a beat `seconds` missing or not above 0; a `pillar_side` outside left and right; `reserve_usd` or a `price_usd` missing, not finite or below 0 |
+| `spec-invalid` | another schema; an unknown top-level key; a list that is not a list; an item with no id or an id used twice; a beat kind outside the four; `film.max_seconds` or a beat `seconds` missing or not above 0; a `pillar_side` outside left and right; `reserve_usd` or a `price_usd` missing, not finite or below 0; a `place_refs` key that is `other` or outside the places, or a value that is not an object with the one key `still` (naming the key) |
 | `too-long` | the beat seconds sum above `film.max_seconds` |
 | `scene-missing` | a still with no `scene`, or a `scene` outside `car` and `no-car` |
 | `look-field-missing` | a `car` still, or a still with no `scene` or an unknown one, with no `driver_side`, `pillar_side` or `door_room` |
@@ -119,7 +132,7 @@ The still prices, the clip prices and `reserve_usd` are summed as whole micro-US
 | `ledger-path` | a ledger that is absolute, holds a `..` part or starts with a tilde |
 | `cap-above-engine` | `budget.cap_usd` above `PAID_SPEND_CAP_USD` |
 | `over-budget` | the prices plus `reserve_usd` above `budget.cap_usd` |
-| `ref-missing` | an id a beat, a clip, a still or a screen names that the spec does not hold (a `cars` id, a `car_text` car); a beat whose kind and source kind disagree |
+| `ref-missing` | an id a beat, a clip, a still, a screen or a `place_refs` entry names that the spec does not hold (a `cars` id, a `car_text` car, the `still` of a place reference); a beat whose kind and source kind disagree |
 | `car-invalid` | `cars` absent or not a list; a car whose `id` is missing or not lower-case letters, digits and dash; a `role` outside `giver`, `seeker`, `other`; a `colour` that is not one or two words of lower-case letters whose last word is a colour word; a `body` missing, not one word of lower-case letters, or a colour word |
 | `car-twice` | the same cars[] id twice; a second car of role `giver` or of role `seeker` |
 | `car-list-missing` | a still or clip with no `cars` or a `cars` that is not a list; a `car` still with `cars: []`; a `no-car` still with a car in `cars`; the same car id twice in one shot (one line) |
@@ -130,6 +143,15 @@ The still prices, the clip prices and `reserve_usd` are summed as whole micro-US
 | `place-missing` | a still or clip with no `place`, or a `place` outside `car-park` and `other` |
 | `layout-clause-missing` | the prompt of a still or clip of `place` `car-park` lacks the clause of the declared layout |
 | `layout-clash` | with `car_park` declared, the prompt of a still or clip (any `place`) holds a word of `LAYOUT_CLASH_WORDS` of the declared layout |
+| `place-ref-missing` | a still or clip of a place other than `other`, and `place_refs` holds no entry for that place (`place-ref-missing car-park`) |
+| `place-ref-place` | the still an entry of `place_refs` names is of another place (`place-ref-place car-park still-3`) |
+| `place-ref-people` | the still an entry of `place_refs` names shows a person (`place-ref-people car-park car-a`) |
+| `cast-invalid` | `cast` present and not a list; a cast item that is not an object; a person whose `id` is missing or not lower-case letters, digits and dash; a `role` outside `giver`, `seeker`, `other`; a `name` that is not one or two words of letters with one space between; a `ref_still` that is not a string; a fifth key in a cast item |
+| `cast-twice` | the same cast id twice; a second person of role `giver` or of role `seeker` |
+| `cast-ref-missing` | a person whose `ref_still` is absent or is not a stills[] id |
+| `cast-ref-people` | the reference still of a person does not show that person alone (`people` other than `[<that id>]`); the second of two people naming one reference still |
+| `people-missing` | a still or clip with no `people`, a `people` that is not a list, an entry that is not a string, or an id twice in it (one line for the shot) |
+| `cast-missing` | a shot that names a person `cast` does not hold, or names people while the spec holds no `cast` (`cast-missing still-3 p9`) |
 | `plan-drift`, `plan-missing`, `price-low`, `plan-invalid` | see the tie below |
 
 A caption text holds none of `(`, `)`, `[`, `]` and the full-width round brackets U+FF08 and
@@ -139,6 +161,56 @@ on screen.
 
 A `clip` beat takes a clips[] id as its `source`, a `screen` beat a screens[] id, and a `card`
 beat none; the other way round refuses with `ref-missing`.
+
+## Place and character references (A71)
+
+One reference still per place and one per made-up person. The still look and the clip look set
+each still and clip beside the reference of its place and of each person it shows, so a shot is
+matched to the film's first picture of that place or person, not to its own prompt alone.
+
+`place_refs` is an object with one entry per place a still or a clip shows:
+
+- The key is a `place` other than `other` (`car-park` today). A key `other`, or a key outside the
+  places, refuses with `spec-invalid` naming the key.
+- The value is `{ "still": "<stills[] id>" }` and holds no other key. A value of another shape
+  refuses with `spec-invalid` naming the key; a `place_refs` that is not an object refuses with
+  `spec-invalid place_refs is not an object`.
+- The entry is required for each place a still or clip uses: a car-park shot with no entry gives
+  `place-ref-missing car-park`, also with `place_refs: {}`. A spec whose shots are all of place
+  `other` needs no `place_refs`, and a key for a place no shot uses passes.
+- For a place a shot shows, the still of its entry is read: a stills[] id (`ref-missing <id>`
+  else), of that place (`place-ref-place`), that shows no person, `people: []` (`place-ref-people`).
+- A clip names a start still, but its place can differ from that still's place. A film whose only
+  shots of a place are clips has no still of that place to name and refuses `place-ref-missing`:
+  make a still of the place.
+- The reference frame is that still as its passing still look record pins it (by sha256), so the
+  spec is written before the still is made.
+
+`cast` is a list with one item per made-up person the film shows, with exactly four keys:
+
+- `id` — lower-case letters, digits and dash; the id the `people` of a shot names.
+- `role` — `giver`, `seeker` or `other`, matched exactly (`Seeker` refuses). At most one person of
+  role `giver` and one of role `seeker`.
+- `name` — one or two words of letters, one space between (`Example Giver`); the sheets print it.
+- `ref_still` — the stills[] id of the person's reference still.
+
+A fault of shape gives `cast-invalid` naming the person's id, or `cast[i]` when the id itself is at
+fault. The reference still is a stills[] id (`cast-ref-missing`), shows that person alone, `people`
+equal to `[<that id>]` (`cast-ref-people`), and is named by one person: two people naming one
+reference still give `cast-ref-people` for the second. A character reference still shows its own
+person only, so two references do not wait on each other.
+
+`people` is required on each still and clip, as the `cars` list is: the cast ids of the people the
+picture shows, each id once; `[]` when it shows none. A still or clip with no `people`, a value
+that is not a list, an entry that is not a string, or an id twice gives `people-missing <item id>`
+(one line for the shot). A person the shot names whom `cast` does not hold gives
+`cast-missing <item id> <person id>`; so does a shot with people while the spec holds no `cast`.
+`cast` is required when a shot's `people` is not empty; a spec whose shots all have `people: []`
+passes without it.
+
+Not checked: that a reference still is the film's first picture of the place or the person (the doc
+advises it), and what the picture shows. A person the picture shows but `people` leaves out gets no
+reference row: the S8 or C6 answer of the look is the guard.
 
 ## Fixed texts
 
@@ -264,10 +336,15 @@ Not in A70: fixing video 1 (re-made stills or clips, a new ending shot); a pixel
 bays in a made still or clip; reading app screen text from the screen harness
 (a69-film-screens); a clip refused for dropping a car its start still shows.
 
+Not in A71: judging faces, bays or pillars by machine; checking that a reference still is the film's
+first picture of a place or a person.
+
 ## An example (made-up values)
 
 `fixtures/film-spec/good.json` is a complete spec: a white giver car and a red seeker car, a car
-park of straight rows, two stills and two clips in that car park, a screen whose `car_text` says
+park of straight rows with `no-car-a` as its place reference, one made-up person (`example-giver`,
+role giver, name `Example Giver`) whose reference still is `car-a`, two stills and two clips in that
+car park, a screen whose `car_text` says
 `Red` for the seeker's car, five beats that sum to `max_seconds`, a made-up ledger name and prices
 under a made-up cap. `still-plan.json` and `tryout-plan.json` in the same folder are plan files
 that match it, so this line passes:

@@ -111,7 +111,31 @@ const A69_TMP = mkTmp();
 const LOOK_DIR = path.join(A69_TMP, "look");
 fs.mkdirSync(LOOK_DIR);
 const YES_ANSWERS = path.join(A69_TMP, "yes-answers.json");
-fs.writeFileSync(YES_ANSWERS, JSON.stringify({ S1: "yes", S2: "yes", S3: "yes", S4: "yes", S5: "yes", S6: "yes" }));
+fs.writeFileSync(YES_ANSWERS, JSON.stringify({ S1: "yes", S2: "yes", S3: "yes", S4: "yes", S5: "yes", S6: "yes", S7: "yes", S8: "yes", S9: "yes" }));
+
+// A70: an ack names the still as an item of a film spec. The fixture spec with one still more,
+// look-other (scene car, place other, no person): its ack needs no reference sheet.
+const A70_SPEC = (() => {
+  const spec = JSON.parse(fs.readFileSync(path.join(REPO, "fixtures", "film-spec", "good.json"), "utf8")) as Record<string, unknown>;
+  (spec.stills as unknown[]).push({
+    id: "look-other",
+    scene: "car",
+    place: "other",
+    cars: ["giver-car"],
+    people: [],
+    driver_side: "right",
+    pillar_side: "left",
+    door_room: "yes",
+    prompt:
+      "Photorealistic view from the passenger footwell of a parked hatchback in a street, portrait format. The driver sits on the right side of the car " +
+      "and the pillar is on the left side of the car; the car door has room to open, and the giver's car is a white hatchback. " +
+      "no licence plate is visible on any car; no brand logos, badges or readable text anywhere.",
+    price_usd: 0.04,
+  });
+  const file = path.join(mkTmp(), "film-spec.json");
+  fs.writeFileSync(file, JSON.stringify(spec));
+  return file;
+})();
 
 interface ArgsOpts {
   plan?: string;
@@ -176,9 +200,9 @@ function writeStill(dir: string, name = "still.png", bytes = PNG_BYTES): string 
   return p;
 }
 
-/** The ack of one still into LOOK_DIR, answered yes on S1 to S6 by a made-up person. */
+/** The ack of one still into LOOK_DIR (a still of the A70 spec, look-other), answered yes on each line by a made-up person. */
 function ackArgs(still: string, out = LOOK_DIR): string[] {
-  return ["ack", "--still", still, "--scene", "car", "--answers", YES_ANSWERS, "--by", "made-up-looker-a69", "--out", out];
+  return ["ack", "--still", still, "--spec", A70_SPEC, "--item", "look-other", "--scene", "car", "--answers", YES_ANSWERS, "--by", "made-up-looker-a69", "--out", out];
 }
 
 function readBytes(p: string): Buffer | null {
@@ -2327,7 +2351,7 @@ describe("a69 look gate", () => {
   const FIRST = Buffer.concat([PNG_BYTES, Buffer.from("a69-first-still")]);
   const LAST = Buffer.concat([PNG_BYTES, Buffer.from("a69-last-still")]);
   const JPEG_A69 = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.from("a69-made-up-jpeg")]);
-  const YES_ALL = { S1: "yes", S2: "yes", S3: "yes", S4: "yes", S5: "yes", S6: "yes" };
+  const YES_ALL = { S1: "yes", S2: "yes", S3: "yes", S4: "yes", S5: "yes", S6: "yes", S7: "yes", S8: "yes", S9: "yes" };
 
   /** A still with NO look record (written plain, not through writeStill). */
   function plainStill(dir: string, name: string, bytes: Buffer): string {
@@ -2336,16 +2360,22 @@ describe("a69 look gate", () => {
     return p;
   }
 
-  /** A look record written by hand, with the given keys in place of the passing ones. */
+  /** A look record written by hand (still-look/2, of look-other: place other, no person), with the given keys in place of the passing ones. */
   function handRecord(dir: string, s: string, over: Record<string, unknown> = {}): string {
     const file = path.join(dir, `${s}.look.json`);
     fs.writeFileSync(
       file,
       JSON.stringify({
-        schema: "still-look/1",
+        schema: "still-look/2",
+        film: "example-film",
+        item: "look-other",
         still_sha256: s,
         checklist_version: sl.LOOK_CHECKLIST_VERSION,
         scene: "car",
+        place: "other",
+        place_ref_sha256: null,
+        people: [],
+        cast_ref_sha256: {},
         answers: YES_ALL,
         waived: [],
         by: "made-up-looker",
@@ -2485,7 +2515,7 @@ describe("a69 look gate", () => {
     const still = plainStill(dir, "first.png", FIRST);
     const answers = path.join(dir, "waived.json");
     fs.writeFileSync(answers, JSON.stringify({ ...YES_ALL, S4: "waived" }));
-    const ack = ["ack", "--still", still, "--scene", "car", "--answers", answers, "--by", "made-up-looker-a69", "--out", LOOK_DIR];
+    const ack = ["ack", "--still", still, "--spec", A70_SPEC, "--item", "look-other", "--scene", "car", "--answers", answers, "--by", "made-up-looker-a69", "--out", LOOK_DIR];
     expect(sl.ackLook(sl.parseAckArgs([...ack, "--waive", "S4", "--reason", "made-up reason: the badge is kept by choice"])).code).toBe(0);
     const h = await live(still);
     expect(h.r.code).toBe(0);
@@ -2589,6 +2619,58 @@ describe("a69 look gate", () => {
     expect(readBytes(ctx.ledger)).toEqual(before);
     expect(fs.existsSync(`${ctx.ledger}.lock`)).toBe(false);
   });
+
+  // ── (A70) the record of still-look/2; the old records go stale; a hostile record does not pass ──
+
+  it("a70 a still-look/1 record, and a still-look/2 record of the S1 to S6 version, refuse look-stale: 0 key reads, no lock, 0 calls, the spend record as it was", async () => {
+    const still = plainStill(mkTmp(), "first.png", FIRST);
+    const six = sl.checklistVersion(sl.LOOK_LINES.slice(0, 6));
+    expect(six).toBe("36b0a4f49d9b");
+    const old = mkTmp();
+    const file = handRecord(old, sha(FIRST), { schema: "still-look/1", checklist_version: six, answers: { S1: "yes", S2: "yes", S3: "yes", S4: "yes", S5: "yes", S6: "yes" } });
+    const a69 = JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, unknown>;
+    for (const k of ["film", "item", "place", "place_ref_sha256", "people", "cast_ref_sha256"]) delete a69[k];
+    fs.writeFileSync(file, JSON.stringify(a69));
+    const h = await live(still, { look: old });
+    await expectLookRefusal(h, "look-stale", sha(FIRST));
+    expect(h.r.err).toContain(six);
+    const sixUnderTwo = mkTmp();
+    handRecord(sixUnderTwo, sha(FIRST), { checklist_version: six });
+    const h2 = await live(still, { look: sixUnderTwo });
+    await expectLookRefusal(h2, "look-stale", sha(FIRST));
+    expect(h2.r.err).toContain(six);
+    // the record of the current lines passes as before
+    const now = mkTmp();
+    handRecord(now, sha(FIRST));
+    const ok = await live(still, { look: now });
+    expect([ok.r.code, ok.fake.createCount, ok.keyReader.mock.calls.length]).toEqual([0, 1, 1]);
+  });
+
+  /** Hand-written records of the current version that do not hold together; each refuses still-not-looked. */
+  const HOSTILE: [string, Record<string, unknown>][] = [
+    ["na on S7 with place car-park and a place reference", { scene: "no-car", place: "car-park", place_ref_sha256: "ab".repeat(32), answers: { ...YES_ALL, S7: "na" } }],
+    ["na on S9 with place car-park and a place reference", { scene: "no-car", place: "car-park", place_ref_sha256: "ab".repeat(32), answers: { ...YES_ALL, S9: "na" } }],
+    ["na on S9 with place car-park and a null place reference", { scene: "no-car", place: "car-park", answers: { ...YES_ALL, S9: "na" } }],
+    ["na on S8 with a character reference", { scene: "no-car", people: ["p1"], cast_ref_sha256: { p1: "cd".repeat(32) }, answers: { ...YES_ALL, S8: "na" } }],
+    ["a duplicate id in people", { people: ["p1", "p1"] }],
+    ["a place outside the places", { place: "street" }],
+    ["a place reference in upper case", { place: "car-park", place_ref_sha256: "AB".repeat(32) }],
+    ["a place reference of 63 hex", { place: "car-park", place_ref_sha256: "a".repeat(63) }],
+    ["no item", { item: undefined }],
+    ["no film", { film: undefined }],
+    ["people that are not a list", { people: "p1" }],
+    ["place other with a place reference", { place_ref_sha256: "ab".repeat(32) }],
+    ["character references that differ from the people", { people: ["p1", "p2"], cast_ref_sha256: { p1: "ab".repeat(32) } }],
+  ];
+  for (const [named, over] of HOSTILE) {
+    it(`a70 a hand record with ${named} refuses still-not-looked: 0 key reads, no lock, 0 calls, the spend record as it was`, async () => {
+      const still = plainStill(mkTmp(), "first.png", FIRST);
+      const look = mkTmp();
+      handRecord(look, sha(FIRST), over);
+      const h = await live(still, { look });
+      await expectLookRefusal(h, "still-not-looked", sha(FIRST));
+    });
+  }
 
   // ── (10) the dry-run line ────────────────────────────────────────────────────────────
 
