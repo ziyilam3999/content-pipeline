@@ -64,7 +64,7 @@ The top-level keys are `schema`, `film`, `budget`, `beats`, `lines`, `captions`,
   - `inset_screen` — a screens[] id, on a `clip-inset` beat only.
   - `line` — a lines[] id, if the beat has narration.
   - `caption` — a captions[] id, if the beat has a caption.
-  - `watermark` — read by a later ticket; this check does not read it.
+  - `watermark` — `film:screens build` reads it on `screen` beats (`docs/film-screens.md`); `film:spec check` does not.
 - `lines[]` — `id`, `words`, `language`, `voice`. A line carries no price in `film-spec/1`.
 - `captions[]` — `id`, `text`.
 - `stills[]` — the stills whose prompt goes to an image model: `id`, `scene` (`car` or
@@ -76,7 +76,8 @@ The top-level keys are `schema`, `film`, `budget`, `beats`, `lines`, `captions`,
 - `clips[]` — `id`, `start_still` (a stills[] id), `prompt`, `seconds`, `model`, `price_usd`,
   `place`, `cars`, `people`.
 - `screens[]` — this check reads the `id` of each item and, when it holds `car_text`, that list
-  (see App screen text); a later ticket adds the rest.
+  (see App screen text). The other fields of an item (`steps`, `flicker_strip_y`) are read by
+  `film:screens build` and `check`: `docs/film-screens.md`.
 - `cars[]` — one item per car the film shows (A70):
   - `id` — lower-case letters, digits and dash; the id the `cars` of a shot names.
   - `role` — `giver`, `seeker` or `other`, matched exactly (`Giver` refuses). At most one car of
@@ -279,8 +280,8 @@ followed by `park`, `parks` or `parking`. `grey floor`, `white arrow`, `grey car
 ### App screen text
 
 A screens[] item may hold `car_text`: a list of `{ "car": "<cars[] id>", "text": "<the colour as
-the app screen shows it>" }`. It is optional in this ticket; a later ticket (a69-film-screens) may
-make it required.
+the app screen shows it>" }`. It is optional: nothing reads the words a screen shows (the screen
+harness stays outside the repo), so no rule of the spec asks for it.
 
 - `car` names a cars[] id, else `ref-missing <car id>`.
 - `text` is a non-empty string of at most two words whose last word (trimmed, letter case
@@ -329,12 +330,13 @@ step by hand, and this tie is what shows that they are.
 ## Not in this check
 
 Writing the plan files from the spec; reading the storyboard markdown; the facts timeline rule;
-the checks of the screens[] items beyond `id` and `car_text`; building `clip-inset` in `film:cut`;
+the checks of the screens[] items beyond `id` and `car_text` (they are in `film:screens`,
+`docs/film-screens.md`); building `clip-inset` in `film:cut`;
 reading or writing the spend file.
 
 Not in A70: fixing video 1 (re-made stills or clips, a new ending shot); a pixel check of colour or
-bays in a made still or clip; reading app screen text from the screen harness
-(a69-film-screens); a clip refused for dropping a car its start still shows.
+bays in a made still or clip; reading app screen text from the screen harness, an open gap with
+no ticket; a clip refused for dropping a car its start still shows.
 
 Not in A71: judging faces, bays or pillars by machine; checking that a reference still is the film's
 first picture of a place or a person.
