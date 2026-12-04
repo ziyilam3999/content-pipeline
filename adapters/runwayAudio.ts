@@ -19,6 +19,10 @@
  * the record up to the credits this run read back. The cap is the one of videogen.ts:
  * --ceiling-usd is a ceiling on the total of the spend record, at most PAID_SPEND_CAP_USD,
  * and readLedgerTotal sums each line, whatever tool wrote it.
+ *
+ * The spec check (A69): a --live run takes --spec <film spec file> and refuses before the
+ * build step while the spec fails, --ledger is not the file its budget.ledger names, or
+ * --ceiling-usd is above its budget.cap_usd (adapters/filmBudget.ts).
  */
 
 import { execFileSync } from "child_process";
@@ -29,6 +33,7 @@ import * as os from "os";
 import * as path from "path";
 
 import { resolveSystemFfmpeg } from "../video/contactSheet";
+import { checkPaidSpec, filmSpecLine, SpecBudget } from "./filmBudget";
 import { MAX_DATA_URI_CHARS, readRunwayKey, RUNWAY_VERSION } from "./runway";
 import {
   CallTimeout,
@@ -228,7 +233,7 @@ function extractWav(bin: string, file: string, tempDir: string): Buffer {
 
 // ── args ───────────────────────────────────────────────────────────────────────────────
 
-const VALUE_FLAGS = new Set(["--in", "--voice", "--remove-noise", "--plan-id", "--out", "--ledger", "--ceiling-usd", "--timeout-seconds"]);
+const VALUE_FLAGS = new Set(["--in", "--voice", "--remove-noise", "--plan-id", "--out", "--ledger", "--ceiling-usd", "--timeout-seconds", "--spec"]);
 const REQUIRED = ["--in", "--voice", "--remove-noise", "--plan-id", "--out", "--ledger", "--ceiling-usd"];
 const CEILING_RE = /^(?:\d+(?:\.\d+)?|\.\d+)$/; // a plain number: no sign, exponent or separators
 
@@ -243,6 +248,8 @@ export interface RunwayAudioArgs {
   ceilingUsd: number;
   timeoutSeconds: number;
   live: boolean;
+  /** The film spec file (A69): asked for by a --live run. */
+  spec?: string;
 }
 
 /** The first argument is the verb; this file builds swap and refuses another verb with usage. */
@@ -295,6 +302,7 @@ export function parseRunwayAudioArgs(argv: string[]): RunwayAudioArgs {
     ceilingUsd,
     timeoutSeconds,
     live,
+    spec: vals["--spec"],
   };
 }
 
@@ -760,7 +768,7 @@ async function liveRun(a: RunwayAudioArgs, b: SwapBuilt, deps?: RunwayAudioDeps)
 
 // ── dry run (the default: reads no key, sends nothing, writes nothing) ──────────────────
 
-function dryRunOutput(b: SwapBuilt): string {
+function dryRunOutput(b: SwapBuilt, spec?: SpecBudget): string {
   const roomMicro = usdToMicro(b.ceilingUsd) - b.spentMicro;
   const lines = [
     "runway-audio: dry-run (no request sent, no key read, nothing written)",
@@ -769,6 +777,8 @@ function dryRunOutput(b: SwapBuilt): string {
       ` credits=${b.credits} estimate-usd=${formatUsdMicro(b.estimateMicro)}`,
     `runway-audio: spend group=all spent usd=${formatUsdMicro(b.spentMicro)} ceiling=${b.ceilingUsd}` +
       ` room usd=${formatUsdMicroDown(roomMicro)} room-after usd=${formatUsdMicroDown(roomMicro - b.estimateMicro)}`,
+    // with --spec the last line names the spec (A69)
+    ...(spec ? [filmSpecLine("runway-audio", spec)] : []),
   ];
   return `${lines.join("\n")}\n`;
 }
@@ -777,8 +787,10 @@ function dryRunOutput(b: SwapBuilt): string {
 export async function runRunwayAudio(argv: string[], deps?: RunwayAudioDeps): Promise<CliResult> {
   try {
     const a = parseRunwayAudioArgs(argv);
+    // the spec check (A69): after the parse, before the build step
+    const spec = checkPaidSpec(a.spec, a.ledger, a.ceilingUsd, a.live);
     const b = buildSwap(a, deps?.tempDir ?? os.tmpdir());
-    if (!a.live) return { code: 0, out: dryRunOutput(b), err: "" };
+    if (!a.live) return { code: 0, out: dryRunOutput(b, spec), err: "" };
     return await liveRun(a, b, deps);
   } catch (e) {
     if (e instanceof Refusal) return { code: 2, out: "", err: `${e.message}\n` };

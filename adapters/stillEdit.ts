@@ -31,6 +31,10 @@
  * --ceiling-usd is a ceiling on the total of the spend record, at most PAID_SPEND_CAP_USD,
  * and readLedgerTotal counts every line, whatever tool wrote it. It refuses an unknown
  * service, so the table in videogen.ts lists service gemini-image.
+ *
+ * The spec check (A69): a --live run takes --spec <film spec file> and refuses before the
+ * build step while the spec fails, --ledger is not the file its budget.ledger names, or
+ * --ceiling-usd is above its budget.cap_usd (adapters/filmBudget.ts).
  */
 
 import { randomUUID } from "crypto";
@@ -38,6 +42,7 @@ import * as crypto from "crypto";
 import * as fs from "fs";
 import * as path from "path";
 
+import { checkPaidSpec, filmSpecLine, SpecBudget } from "./filmBudget";
 import { readGeminiKey } from "./genart";
 import {
   CallTimeout,
@@ -180,7 +185,7 @@ export function readInputImage(file: string): InputImage {
 
 // ── args ───────────────────────────────────────────────────────────────────────────────
 
-const VALUE_FLAGS = new Set(["--plan", "--item", "--out", "--ledger", "--ceiling-usd", "--in", "--timeout-seconds"]);
+const VALUE_FLAGS = new Set(["--plan", "--item", "--out", "--ledger", "--ceiling-usd", "--in", "--timeout-seconds", "--spec"]);
 const CEILING_RE = /^(?:\d+(?:\.\d+)?|\.\d+)$/; // a plain number: no sign, exponent or separators
 
 export interface StillEditArgs {
@@ -192,6 +197,8 @@ export interface StillEditArgs {
   in?: string;
   timeoutSeconds: number;
   live: boolean;
+  /** The film spec file (A69): asked for by a --live run. */
+  spec?: string;
 }
 
 export function parseStillArgs(argv: string[]): StillEditArgs {
@@ -230,6 +237,7 @@ export function parseStillArgs(argv: string[]): StillEditArgs {
     in: vals["--in"],
     timeoutSeconds,
     live,
+    spec: vals["--spec"],
   };
 }
 
@@ -578,7 +586,7 @@ async function liveRun(a: StillEditArgs, b: StillBuilt, deps?: StillEditDeps): P
 
 // ── dry run (the default: reads no key, sends nothing, writes nothing) ──────────────────
 
-function dryRunOutput(b: StillBuilt): string {
+function dryRunOutput(b: StillBuilt, spec?: SpecBudget): string {
   const roomMicro = usdToMicro(b.ceilingUsd) - b.spentMicro;
   const lines = [
     "still: dry-run (no request sent, no key read, nothing written)",
@@ -587,6 +595,8 @@ function dryRunOutput(b: StillBuilt): string {
       ` estimate-usd=${formatUsdMicro(b.estimateMicro)}`,
     `still: spend group=all spent usd=${formatUsdMicro(b.spentMicro)} ceiling=${b.ceilingUsd}` +
       ` room usd=${formatUsdMicroDown(roomMicro)} room-after usd=${formatUsdMicroDown(roomMicro - b.estimateMicro)}`,
+    // with --spec the last line names the spec (A69)
+    ...(spec ? [filmSpecLine("still", spec)] : []),
   ];
   return `${lines.join("\n")}\n`;
 }
@@ -595,8 +605,10 @@ function dryRunOutput(b: StillBuilt): string {
 export async function runStillEdit(argv: string[], deps?: StillEditDeps): Promise<CliResult> {
   try {
     const a = parseStillArgs(argv);
+    // the spec check (A69): after the parse, before the build step
+    const spec = checkPaidSpec(a.spec, a.ledger, a.ceilingUsd, a.live);
     const b = buildStillRun(a);
-    if (!a.live) return { code: 0, out: dryRunOutput(b), err: "" };
+    if (!a.live) return { code: 0, out: dryRunOutput(b, spec), err: "" };
     return await liveRun(a, b, deps);
   } catch (e) {
     if (e instanceof Refusal) return { code: 2, out: "", err: `${e.message}\n` };

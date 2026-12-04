@@ -31,6 +31,11 @@
  * The look (A69): a --live run that sends an image (--first-frame, --ref) asks for a
  * passing look record of each image in --look <dir> (npm run still:look) and refuses before
  * the key read while one is missing.
+ *
+ * The spec check (A69): a --live run takes --spec <film spec file> and refuses before the
+ * build step while the spec fails, --ledger is not the file its budget.ledger names, or
+ * --ceiling-usd is above its budget.cap_usd (adapters/filmBudget.ts). The spec is read for
+ * the spend check only: the place and cast references of a look record are not compared.
  */
 
 import { randomUUID } from "crypto";
@@ -38,6 +43,7 @@ import * as crypto from "crypto";
 import * as fs from "fs";
 import * as path from "path";
 
+import { checkPaidSpec, filmSpecLine, SpecBudget } from "./filmBudget";
 import { readGeminiKey } from "./genart";
 import { checkLook, LOOK_LINES, LookLine, lookRefusal, LookVerdict } from "./stillLook";
 
@@ -319,7 +325,7 @@ export function readLedgerTotal(ledger: string): number {
 
 const VALUE_FLAGS = new Set([
   "--prompt", "--first-frame", "--ref", "--model", "--seconds", "--resolution",
-  "--aspect", "--out", "--ledger", "--ceiling-usd", "--look", "--timeout-seconds",
+  "--aspect", "--out", "--ledger", "--ceiling-usd", "--look", "--timeout-seconds", "--spec",
 ]);
 
 export interface ParsedArgs {
@@ -336,6 +342,8 @@ export interface ParsedArgs {
   ceilingUsd: number;
   timeoutSeconds: number;
   live: boolean;
+  /** The film spec file (A69): asked for by a --live run. */
+  spec?: string;
 }
 
 const CEILING_RE = /^(?:\d+(?:\.\d+)?|\.\d+)$/; // a plain number: no sign, exponent or separators
@@ -388,6 +396,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
     ceilingUsd,
     timeoutSeconds,
     live,
+    spec: vals["--spec"],
   };
 }
 
@@ -727,7 +736,7 @@ async function liveRun(a: ParsedArgs, plan: Plan, deps?: VideoGenDeps): Promise<
   return { code: 1, out: "", err };
 }
 
-function dryRunOutput(plan: Plan): string {
+function dryRunOutput(plan: Plan, spec?: SpecBudget): string {
   const roomMicro = usdToMicro(plan.ceilingUsd) - plan.spentMicro;
   const lines = [
     "video-gen: dry-run (no request sent, no key read, nothing written)",
@@ -739,6 +748,8 @@ function dryRunOutput(plan: Plan): string {
     ...plan.images.map((i, n) => `video-gen: look role=${i.role} still-sha256=${i.sha} ${plan.looks[n].v.state}`),
     `video-gen: estimate usd=${formatUsdMicro(plan.estimateMicro)} model=${plan.model} seconds=${plan.seconds} resolution=${plan.resolution} rate=${formatUsdMicro(plan.rateMicro)} price-read=${PRICE_READ}`,
     `video-gen: spend group=all spent usd=${formatUsdMicro(plan.spentMicro)} ceiling=${plan.ceilingUsd} room usd=${formatUsdMicroDown(roomMicro)} room-after usd=${formatUsdMicroDown(roomMicro - plan.estimateMicro)}`,
+    // with --spec the last line names the spec (A69)
+    ...(spec ? [filmSpecLine("video-gen", spec)] : []),
   ];
   return `${lines.join("\n")}\n`;
 }
@@ -747,8 +758,10 @@ function dryRunOutput(plan: Plan): string {
 export async function runVideoGen(argv: string[], deps?: VideoGenDeps): Promise<CliResult> {
   try {
     const a = parseArgs(argv);
+    // the spec check (A69): after the parse, before the build step
+    const spec = checkPaidSpec(a.spec, a.ledger, a.ceilingUsd, a.live);
     const plan = buildPlan(a, deps?.lookLines);
-    if (!a.live) return { code: 0, out: dryRunOutput(plan), err: "" };
+    if (!a.live) return { code: 0, out: dryRunOutput(plan, spec), err: "" };
     return await liveRun(a, plan, deps);
   } catch (e) {
     if (e instanceof Refusal) return { code: 2, out: "", err: `${e.message}\n` };

@@ -220,9 +220,10 @@ clip again is to replace its record.
 - A touch shorter than 0.5 s can fall between two frames and not show on the sheet.
 - The look is by a person, from pictures: nothing here judges a face, a bay or a pillar by
   machine. The reference pictures on the sheet are what C3, C6 and C7 are answered against.
-- `video:tryout`, `video:gen` and `clip:edit` hold no film spec, so they do not compare a
-  record's `place_ref_sha256` or `cast_ref_sha256` with the current reference: a re-made
-  reference still means each still and clip of that place or person is looked again.
+- `video:tryout` and `video:gen` take the film spec for the spend check only
+  (`docs/film-budget.md`) and still do not compare a record's `place_ref_sha256` or
+  `cast_ref_sha256` with the current reference: a re-made reference still means each still and
+  clip of that place or person is looked again. `clip:edit` holds no film spec.
 - The sheets follow the spec's lists, not faces: a person the picture shows but `people` leaves
   out gets no row on the cast sheet (the S8 or C6 answer is the guard).
 - `clip:edit` holds no film spec, so it takes the `duration_s`, `fps`, `cars`, place and people

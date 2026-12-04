@@ -31,6 +31,9 @@ new run.
   an empty record.
 - `--ceiling-usd <n>` — a ceiling on the total of the spend record for this run, a plain
   number above 0 and at most `PAID_SPEND_CAP_USD` of `adapters/videogen.ts`.
+- `--spec <file>` — the film spec of the video (A69): a `--live` run needs it and refuses while
+  the spec fails, `--ledger` is not the spend file its `budget.ledger` names, or `--ceiling-usd`
+  is above its `budget.cap_usd`; a dry run goes without it (`docs/film-budget.md`).
 - `--timeout-seconds <n>` — the limit of each call and of the poll, a whole number above 0
   (default 900).
 - `--live` — send the one request.
