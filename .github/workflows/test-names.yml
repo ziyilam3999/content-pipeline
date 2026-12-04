@@ -1,0 +1,32 @@
+# Test names ratchet of a pull request: a base jest test whose name is gone has to be named in the PR body
+# (Removed-test: <id> -- <reason>). Names are read from the test sources; no test runs here. docs/test-names.md
+name: test-names
+
+on:
+  pull_request:
+    branches: [master]
+    types: [opened, synchronize, reopened, edited]
+
+jobs:
+  test-names:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The tool reads the base commit and the merge base from history.
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      # The tool needs typescript and tsx. Scripts are skipped, as in ci.yml.
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      # The PR body and the base sha go to the step through env, not through the shell.
+      - name: Test names kept or named
+        env:
+          TEST_NAMES_BASE: ${{ github.event.pull_request.base.sha }}
+          TEST_NAMES_PR_BODY: ${{ github.event.pull_request.body }}
+        run: node node_modules/tsx/dist/cli.mjs tools/testNames.ts check-pr --base "$TEST_NAMES_BASE"
