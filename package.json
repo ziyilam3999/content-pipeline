@@ -70,6 +70,7 @@
     "still:edit": "tsx tools/stillEdit.ts",
     "still:look": "tsx tools/stillLook.ts",
     "film:spec": "tsx tools/filmSpec.ts",
+    "film:screens": "tsx tools/filmScreens.ts",
     "capture:demo": "tsx tools/captureDemo.ts",
     "capture:fable": "tsx tools/captureFable.ts",
     "capture:forge": "tsx tools/captureForge.ts",
