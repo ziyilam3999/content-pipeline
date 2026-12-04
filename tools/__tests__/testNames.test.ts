@@ -25,6 +25,9 @@ const RENAMED = BASE.replace('it("x"', 'it("x2"');
 const X = idFor("a.test.ts", ["d", "x"]);
 const Y = idFor("a.test.ts", ["d", "y"]);
 
+/** An arm that needs a POSIX shell, file modes or a 286-byte path: skipped on Windows, where the gate and the workflow do not run. */
+const posixIt = process.platform === "win32" ? it.skip : it;
+
 const made: string[] = [];
 afterAll(() => {
   for (const d of made) fs.rmSync(d, { recursive: true, force: true });
@@ -283,6 +286,8 @@ describe("tools/testNames.ts", () => {
       expect(refused.out).toBe("");
 
       // Four folder names of 80 bytes: the path is over 286 bytes, each name under the file-name limit.
+      // Git on Windows cannot commit a path this long, so the long half runs elsewhere.
+      if (process.platform === "win32") return;
       const long = scratch({ [`${Array(4).fill("p".repeat(80)).join("/")}/x.test.ts`]: 'it("x", () => {});\n' });
       const tooLong = tool(["list"], long);
       expect([tooLong.status, tooLong.out]).toEqual([1, ""]);
@@ -298,7 +303,7 @@ describe("tools/testNames.ts", () => {
       return { dir, base, head: commit(dir, "rename") };
     };
 
-    it("fails closed on a bad HARNESS_GATE_BASE, a HARNESS_GATE_HEAD that is not the folder HEAD, an unset HARNESS_GATE_REMOVED_TESTS, and missing typescript or tsx", () => {
+    posixIt("fails closed on a bad HARNESS_GATE_BASE, a HARNESS_GATE_HEAD that is not the folder HEAD, an unset HARNESS_GATE_REMOVED_TESTS, and missing typescript or tsx", () => {
       const { dir, base, head } = renamed();
       const good = { HARNESS_GATE_BASE: base, HARNESS_GATE_HEAD: head, HARNESS_GATE_REMOVED_TESTS: "" };
       const bad: [string, Record<string, string | undefined>][] = [
@@ -322,7 +327,7 @@ describe("tools/testNames.ts", () => {
       }
     });
 
-    it("passes with HARNESS_GATE_REMOVED_TESTS set and empty when no test is lost, and with a lost id named, newline joined", () => {
+    posixIt("passes with HARNESS_GATE_REMOVED_TESTS set and empty when no test is lost, and with a lost id named, newline joined", () => {
       const same = clone({ "a.test.ts": BASE });
       const sha = git(same, "rev-parse", "HEAD").trim();
       const ok = gate(same, { HARNESS_GATE_BASE: sha, HARNESS_GATE_HEAD: sha, HARNESS_GATE_REMOVED_TESTS: "" });
@@ -348,7 +353,7 @@ describe("tools/testNames.ts", () => {
       expect(Object.keys(map).filter((k) => map[k].includes("test-names")).length).toBeGreaterThan(20);
     });
 
-    it("installs nothing and can be started by the engine", () => {
+    posixIt("installs nothing and can be started by the engine", () => {
       const script = fs.readFileSync(path.join(REPO, "gates", "test-names.sh"), "utf8");
       expect(script).not.toMatch(/npm (ci|install)|npx /);
       expect(script).toContain("node_modules/typescript");
@@ -359,7 +364,8 @@ describe("tools/testNames.ts", () => {
   });
 
   describe("5. workflow caller", () => {
-    const WORKFLOW = fs.readFileSync(path.join(REPO, ".github", "workflows", "test-names.yml"), "utf8");
+    // A Windows checkout may hold CRLF; the checks below read LF.
+    const WORKFLOW = fs.readFileSync(path.join(REPO, ".github", "workflows", "test-names.yml"), "utf8").replace(/\r\n/g, "\n");
     const lines = WORKFLOW.split("\n");
     const indent = (line: string) => line.length - line.trimStart().length;
 
@@ -392,7 +398,7 @@ describe("tools/testNames.ts", () => {
       return { status: r.status ?? -1, out: r.stdout, err: r.stderr };
     };
 
-    it("the two Removed-test ids are named; a line without ` -- ` exits 1 and the message names it", () => {
+    posixIt("the two Removed-test ids are named; a line without ` -- ` exits 1 and the message names it", () => {
       const dir = clone({ "a.test.ts": BASE });
       const base = git(dir, "rev-parse", "HEAD").trim();
       put(dir, { "a.test.ts": BASE.replace('it("x"', 'it("x2"').replace('it("y"', 'it("y2"') });
@@ -419,7 +425,7 @@ describe("tools/testNames.ts", () => {
       expect(() => testNames.namedFromTicket(undefined)).toThrow("HARNESS_GATE_REMOVED_TESTS is unset");
     });
 
-    it("judges a PR from the merge base: a test added on master since the branch left is not lost", () => {
+    posixIt("judges a PR from the merge base: a test added on master since the branch left is not lost", () => {
       const dir = clone({ "a.test.ts": BASE });
       put(dir, { "c.test.ts": 'describe("new", () => { it("on master", () => {}); });\n' });
       const fork = git(dir, "rev-parse", "HEAD").trim();
