@@ -1,8 +1,9 @@
 # GetSpace clip look (row A70)
 
 A clip look record says that a named person looked at frames taken across one whole AI clip,
-under the seven lines below, at a time, beside the film's reference still of its place and of
-each person it shows. It is a claim by that person: it does not prove a look.
+under the seven lines below, at a time; a clip with a place reference or a person to match is
+looked beside those reference stills (an item of place `other` with no people has no reference).
+It is a claim by that person: it does not prove a look.
 
 The still look (`still:look`, `docs/getspace-still-look.md`) reads the start still alone. This
 look reads the made clip: in video 1 the start still passed its door line and the door then
@@ -80,7 +81,8 @@ npm run clip:look -- sheet --clip <mp4> --spec <film-spec> --item <clip id> --ou
   - A file named by `--clip`, `--place-ref` or `--cast-ref` that is a symlink refuses with
     `usage`.
 - Without a system ffmpeg the run refuses with `ffmpeg-missing`. The filters the sheet runs are
-  `select`, `scale` and `tile`; the reference pictures run `hstack`, `vstack` and `pad`.
+  `select`, `scale` and `tile`; the reference pictures run `scale`, `split`, `hstack`, `vstack`
+  and `pad`.
 - `sheet-exists`: `--out` already holds `<clip sha256>.frames/`, `<clip sha256>.sheet.png`,
   `<clip sha256>.place.png`, `<clip sha256>.cast.png` or `<clip sha256>.clipsheet.json`. A
   half-old frames folder is a stale sheet; move the old one away to make a new one.

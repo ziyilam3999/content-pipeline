@@ -419,7 +419,7 @@ export const stagingName = (file: string): string => path.join(path.dirname(file
 
 /**
  * Write `file`: each row of pictures side by side, the rows one under the other, each
- * picture scaled to the least height of them all (an even number of rows). The file is
+ * picture scaled to the least height of them all (an even number of pixels). The file is
  * written under a staging name and renamed, so a failed run leaves no part of it.
  */
 export function writeRefSheet(rows: string[][], file: string): void {
@@ -573,7 +573,7 @@ export function makeStillSheet(a: SheetArgs): CliResult {
   for (const p of Object.values(files)) {
     if (fs.existsSync(p)) throw new Refusal("sheet-exists", `${path.basename(p)} is already in the out folder; move the old sheet away to make a new one`);
   }
-  if (!hasSystemFfmpeg()) throw new Refusal("ffmpeg-missing", "no system ffmpeg (the still look sheets need its scale, hstack, vstack and pad filters)");
+  if (!hasSystemFfmpeg()) throw new Refusal("ffmpeg-missing", "no system ffmpeg (the still look sheets need its scale, split, hstack, vstack and pad filters)");
   const tied = tieShotReferences(lookReal, facts, a.placeRef, a.castRefs);
   const written: string[] = [];
   try {

@@ -31,7 +31,6 @@
       "place": "car-park",
       "cars": ["giver-car"],
       "people": ["example-giver"],
-      "people": ["example-giver"],
       "driver_side": "right",
       "pillar_side": "left",
       "door_room": "yes",

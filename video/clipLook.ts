@@ -524,12 +524,13 @@ function referenceFlags(a: { stillLook?: string; placeRef?: string; castRefs?: {
  * last file is written, and the outputs of a refused run are removed, so --out is as it was.
  */
 export function makeSheet(a: SheetArgs): CliResult {
+  notSymlinkFlag("--clip", a.clip);
   const outReal = checkLookOutFolder(a.out);
   const spec = readFilmSpec(a.spec);
   const cars = itemCars(spec, a.item);
   const facts = itemFacts(spec, a.item);
   const lookReal = referenceFlags(a, facts);
-  if (!hasSystemFfmpeg()) throw new Refusal("ffmpeg-missing", "no system ffmpeg (the clip look needs its select, scale, tile, hstack, vstack and pad filters)");
+  if (!hasSystemFfmpeg()) throw new Refusal("ffmpeg-missing", "no system ffmpeg (the clip look needs its select, scale, tile, split, hstack, vstack and pad filters)");
   const name = path.basename(a.clip);
   let sha: string;
   try {
@@ -734,7 +735,7 @@ export function ackClipLook(a: AckArgs): CliResult {
   const lookReal = referenceFlags(a, facts);
   const castRefs = asObj(s.cast_ref_sha256);
   const placeRef = facts.placeRef === null ? null : lookReal === undefined ? null : currentReference(lookReal, facts, facts.placeRef, "place");
-  if (s.place_ref_sha256 !== placeRef) {
+  if ((facts.placeRef !== null && placeRef === null) || s.place_ref_sha256 !== placeRef) {
     throw new Refusal("sheet-missing", `the place reference of the sheet is not the looked reference still of ${facts.placeRef} now: ${again}`);
   }
   const cast: Record<string, string> = {};

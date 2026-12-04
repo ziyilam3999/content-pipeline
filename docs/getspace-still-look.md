@@ -1,8 +1,9 @@
 # GetSpace still look (row A70)
 
 A look record says that a named person looked at one start still under the look lines below, at
-a time, beside the film's reference still of its place and of each person it shows. It is a claim
-by that person: it does not prove a look.
+a time; a still with a place reference or a person to match is looked beside those reference
+stills (an item of place `other` with no people, or a reference still on its own role, has no
+reference). It is a claim by that person: it does not prove a look.
 
 The paid commands that ask for the record are `video:tryout` (`--still`, and `--last-still`)
 and `video:gen` (`--first-frame`, `--ref`), each with `--look <dir>`. On a `--live` run, a
@@ -88,7 +89,7 @@ has no sheet: `sheet` on it refuses with `usage`.
 - A file named by `--still`, `--place-ref` or `--cast-ref` that is a symlink refuses with
   `usage`.
 - Without a system ffmpeg the run refuses with `ffmpeg-missing`. The filters the reference
-  pictures run are `scale`, `hstack`, `vstack` and `pad`.
+  pictures run are `scale`, `split`, `hstack`, `vstack` and `pad`.
 - `sheet-exists`: `--out` already holds `<still sha256>.place.png`, `<still sha256>.cast.png`
   or `<still sha256>.refsheet.json`. Move the old sheet away to make a new one.
 

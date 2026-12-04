@@ -1078,6 +1078,15 @@ describe("A70 clip look beside the references", () => {
     expect(fs.readdirSync(out)).toEqual([]);
   });
 
+  ffTest("clip sheet: a --clip that is a symlink: usage, and nothing written", () => {
+    const w = theWorld();
+    const link = path.join(w.root, "clip-link.mp4");
+    fs.symlinkSync(flatClip(), link);
+    const out = tmp("case-out");
+    refused(runClipLook(args(w, link, "clip-p", out, ["--still-look", w.look, "--place-ref", w.file.place, "--cast-ref", `p1=${w.file.cast}`])), "usage");
+    expect(fs.readdirSync(out)).toEqual([]);
+  });
+
   ffTest("clip sheet: a --still-look folder that is a symlink: out-bad, and nothing written", () => {
     const w = theWorld();
     const link = path.join(w.root, "look-link");
@@ -1116,6 +1125,14 @@ describe("A70 clip look beside the references", () => {
       refused(run(s), "sheet-missing");
     });
   }
+
+  ffTest("clip ack of a car-park clip with sidecar place_ref_sha256 null and an empty --still-look refuses sheet-missing and writes no record", () => {
+    const s = sheetOnce("clip-a");
+    const out = editedOut(s, (j) => void (j.place_ref_sha256 = null));
+    const r = ack(s, out, YES_ALL, [], { "--still-look": tmp("empty-still-look") });
+    refused(r, "sheet-missing");
+    onlySidecar(s, out);
+  });
 
   ffTest("clip ack of an item that needs a reference with no --still-look refuses usage", () => {
     const s = sheetOnce("clip-p");
