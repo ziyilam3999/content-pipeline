@@ -909,8 +909,10 @@ describe("[3-6] the built tool", () => {
   const ROWS: Row[] = [...ROWS3, ...ROWS4, ...ROWS5, ...ROWS6];
 
   test("[3-6] the built tool, node with tsx and tools/filmSpec.ts or tools/filmCut.ts, prints the line and the exit code of each refusal of criteria 3 to 6, as the run in-process does; the out folders are as they were", () => {
+    // the rows this machine skips: the ffmpeg rows, where the rule skips them
+    const skipped = SKIP === null ? 0 : ROWS.filter((row) => row.ff === true).length;
     const rows = ROWS.filter(runnable);
-    expect(rows.length).toBe(ROWS.length - (SKIP === null ? 0 : ROWS.filter((row) => row.ff === true).length));
+    expect(rows.length).toBe(ROWS.length - skipped);
     const TMP = [os.tmpdir(), fs.realpathSync(os.tmpdir())].filter((d, i, a) => a.indexOf(d) === i).sort((a, b) => b.length - a.length);
     const table: string[] = [];
     for (const row of rows) {
@@ -923,7 +925,8 @@ describe("[3-6] the built tool", () => {
       const shown = TMP.reduce((s, d) => s.split(d).join("<tmp>"), line);
       table.push(`${r.code} | ${shown} | ${row.name}`);
     }
-    expect(table.length).toBeGreaterThanOrEqual(31);
+    // the floor counts the rows that ran: 31 less the skipped ones
+    expect(table.length).toBeGreaterThanOrEqual(31 - skipped);
     // the lines go into the PR body: written to stdout, as jest shows the console of a passing file to nobody
     process.stdout.write(`\n[built tool] ${table.length} refusals through node, tsx and tools/: exit | line | case\n${table.map((l) => `[built tool] ${l}\n`).join("")}`);
   });
