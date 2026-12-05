@@ -7,8 +7,10 @@
  * segments decode to), picture (the film against the cut picture, frame by frame, next to the
  * verify of film:cut), flicker (rule 1 of film:screens on the frames of each screen beat, in
  * the window the spec gives the beat), spend (the total of the spec's spend file under its
- * cap, and the clip of each clip beat on an outcome line of status ok). Then the spend report,
- * which changes no exit code: the paid clips that reached the film and those that did not.
+ * cap, and the clip of each clip beat, and of each two-shot beat, on an outcome line of status
+ * ok). Then the spend report, which changes no exit code: the paid clips that reached the film
+ * and those that did not. A two-shot beat plays two clips, a top one and a bottom one, and each
+ * counts as a clip of the cut.
  *
  * The command reads files and runs the local ffmpeg and the bundled ffprobe. It makes no paid
  * call, no network request, reads no key and writes no file. docs/film-check.md holds the
@@ -23,7 +25,7 @@ import { Refusal, SERVICE_CAP_GROUPS, readLedgerTotal, usdToMicro } from "../ada
 import * as contactSheet from "./contactSheet";
 import { readSpend } from "./clipEdit";
 import { resolveProbeTool } from "./clipIntake";
-import { readCutRecord, verifyCut, type BeatKind, type CutBeat, type CutRecord } from "./filmCut";
+import { readCutRecord, verifyCut, type BeatKind, type CutRecord } from "./filmCut";
 import { STRIP_H, flickerFaults, stepFrames } from "./filmScreens";
 import { checkFilmSpec } from "./filmSpec";
 
@@ -308,6 +310,8 @@ interface Beat {
   n: unknown;
   kind: BeatKind | "clip-inset" | undefined;
   source: unknown;
+  /** The clips[] id of the bottom shot; a two-shot beat alone holds it. */
+  source_bottom: unknown;
   seconds: unknown;
   frames: number;
 }
@@ -335,8 +339,9 @@ function part(name: string, pass: string, fn: () => string[]): string[] {
  * spend file with a line of a service of the AI video group, except a sound swap (its attempt
  * line holds sent.media_type "audio"). Its cost is the sum of cost_usd over the lines of that
  * attempt_id. It reached the film when one of its lines is a clip outcome whose file_sha256 is
- * the clip of a beat of the cut. `clips usd` is the sum of the paid clips' costs and `other usd`
- * the total less that sum.
+ * a clip of a beat of the cut: `clip_sha256` of a clip beat or of a two-shot beat, or
+ * `clip_bottom_sha256` of a two-shot beat. `clips usd` is the sum of the paid clips' costs and
+ * `other usd` the total less that sum.
  */
 export function spendReport(spend: Spend, clipHashes: readonly string[]): string[] {
   // the lines of the spec's spend file by attempt_id, in the order of each first line
@@ -357,7 +362,7 @@ export function spendReport(spend: Spend, clipHashes: readonly string[]): string
     const swap = ls.some((l) => l.kind === "attempt" && asObj(l.sent).media_type === "audio");
     return !swap && ls.some((l) => isVideoService(l.service));
   });
-  /** Did the paid clip reach the film: one of its lines is a clip outcome whose file_sha256 is the clip of a beat of the cut. */
+  /** Did the paid clip reach the film: one of its lines is a clip outcome whose file_sha256 is a clip of a beat of the cut. */
   const clipOf = (id: string): string | null => {
     const l = (byId.get(id) as Line[]).find((line) => isClipOutcome(line) && clipHashes.includes(line.file_sha256 as string));
     return l === undefined ? null : (l.file_sha256 as string);
@@ -445,8 +450,9 @@ export function checkFilm(a: FilmCheckArgs): string[] {
   const fps = spec.fps;
   const beats: Beat[] = spec.beats.map((b) => ({
     n: b.n,
-    kind: b.kind === "card" || b.kind === "clip" || b.kind === "screen" || b.kind === "clip-inset" ? b.kind : undefined,
+    kind: b.kind === "card" || b.kind === "clip" || b.kind === "screen" || b.kind === "two-shot" || b.kind === "clip-inset" ? b.kind : undefined,
     source: b.source ?? null,
+    source_bottom: b.source_bottom ?? null,
     seconds: b.seconds,
     frames: typeof b.seconds === "number" ? stepFrames(b.seconds, fps) : NaN,
   }));
@@ -479,8 +485,9 @@ export function checkFilm(a: FilmCheckArgs): string[] {
       for (let i = 0; i < count; i++) {
         const r = rec.beats[i];
         const s = beats[i];
-        for (const field of ["n", "kind", "source", "seconds"] as const) {
-          if (r[field] !== s[field]) f.push(`beat ${show(s.n)} ${field} ${show(r[field])} spec ${show(s[field])}`);
+        for (const field of ["n", "kind", "source", "source_bottom", "seconds"] as const) {
+          // a missing source_bottom (a beat of another kind) prints null on both sides
+          if (show(r[field]) !== show(s[field])) f.push(`beat ${show(s.n)} ${field} ${show(r[field])} spec ${show(s[field])}`);
         }
       }
       const segDir = path.join(a.cut, "seg");
@@ -591,18 +598,18 @@ export function checkFilm(a: FilmCheckArgs): string[] {
     start += whole(frames);
   }
 
-  // spend: the total of the spec's spend file under its cap, then the clip of each clip beat on an outcome line of status ok
-  const clipBeats: CutBeat[] = rec.beats.filter((b) => b.kind === "clip");
-  const clipHashes = clipBeats.map((b) => b.inputs.clip_sha256 as string);
+  // spend: the total of the spec's spend file under its cap, then each clip of a clip beat and of a two-shot beat on an outcome line of status ok
+  /** The clip beats and the two-shot beats of the record, with each clip they play: [beat number, sha256 of the clip]. */
+  const paidBeats = rec.beats.flatMap((b): [number, string][] => (b.kind === "two-shot" ? [[b.n, b.inputs.clip_sha256], [b.n, b.inputs.clip_bottom_sha256]] : b.kind === "clip" ? [[b.n, b.inputs.clip_sha256]] : []));
+  const clipHashes = paidBeats.map(([, sha256]) => sha256);
   const all = [...spend.own, ...spend.extra];
   const totalLine = `total usd=${usdText(spend.total)} cap usd=${usdText(spec.capMicro)}`;
   lines.push(
     ...part("spend", `spend ${totalLine}`, () => {
       const f: string[] = [];
       if (spend.total > spec.capMicro) f.push(totalLine);
-      for (const b of clipBeats) {
-        const sha256 = b.inputs.clip_sha256 as string;
-        if (!all.some((l) => isClipOutcome(l) && l.file_sha256 === sha256)) f.push(`clip ${b.n} not-in-spend sha256=${sha256.slice(0, 12)}`);
+      for (const [n, sha256] of paidBeats) {
+        if (!all.some((l) => isClipOutcome(l) && l.file_sha256 === sha256)) f.push(`clip ${n} not-in-spend sha256=${sha256.slice(0, 12)}`);
       }
       return f;
     }),

@@ -17,6 +17,11 @@
  * service of the AI video group, with the sha256 of the clip file (by file hash, as film-spec/1
  * holds no attempt id), and a passing clip look record for that sha256.
  *
+ * A two-shot beat (for video 3) shows two clips at once, top over bottom: each clip is treated
+ * as a clip beat treats its clip, into a window of the film width and half the film height, and
+ * the two windows are stacked. Each rule of a clip beat holds for both clips. No line and no
+ * label is drawn between the shots.
+ *
  * The commands read files and run the local ffmpeg and the bundled ffprobe. No paid call, no
  * network request, no key read, no spend file write. docs/film-cut.md holds the rules and the
  * code words.
@@ -72,7 +77,7 @@ export const DEFAULT_TAGS: Readonly<Tags> = Object.freeze({ color_range: "tv", c
 
 /** The stream fields a segment probe has to print; a field it does not print refuses. */
 const REQUIRED_FIELDS = ["codec_name", "profile", "level", "pix_fmt", "width", "height", "r_frame_rate", "has_b_frames", "extradata_hash"] as const;
-const INPUT_KEYS = ["clip_sha256", "screen_sha256", "caption_sha256", "card_logo_sha256", "watermark_sha256"] as const;
+const INPUT_KEYS = ["clip_sha256", "clip_bottom_sha256", "screen_sha256", "caption_sha256", "card_logo_sha256", "watermark_sha256"] as const;
 const SHA_RE = /^[0-9a-f]{64}$/;
 const MD5_RE = /^[0-9a-f]{32}$/;
 
@@ -94,7 +99,7 @@ class SpecFaults extends Error {
 
 // ── the frame count and the beats ──────────────────────────────────────────────────────
 
-export type BeatKind = "card" | "clip" | "screen";
+export type BeatKind = "card" | "clip" | "screen" | "two-shot";
 
 export interface Film {
   slug: string;
@@ -110,6 +115,8 @@ export interface BeatShape {
   seconds: number;
   frames: number;
   source: string | null;
+  /** The clips[] id of the bottom shot; a two-shot beat holds it and no other kind does. */
+  source_bottom?: string;
   caption: string | null;
   watermark: boolean;
 }
@@ -117,7 +124,7 @@ export interface BeatShape {
 /** A beat with its input files and the sha256 of each, ready for the gate, the probe and the encode. */
 export interface BeatPlan extends BeatShape {
   /** The real path of each input file that applies. */
-  files: { clip?: string; screen?: string; caption?: string; logo?: string; pill?: string };
+  files: { clip?: string; clipBottom?: string; screen?: string; caption?: string; logo?: string; pill?: string };
   /** The sha256 of each input file that applies, in the order of INPUT_KEYS. */
   inputs: Record<string, string>;
   segment: string;
@@ -149,9 +156,10 @@ function isId(v: unknown): v is string {
 /**
  * The beats of the spec and the flags a beat needs (check steps 4 and 5 of docs/film-cut.md).
  * A beat n is a whole number from 1 to BEAT_N_MAX that makes at least one frame; the
- * clip-inset kind is not built; an id a beat names is lower-case letters, digits and dash; a
- * caption on a screen beat refuses; a card needs --card-logo, a watermark true on a clip or
- * card beat needs --watermark, a caption needs --captions.
+ * clip-inset kind is not built; a two-shot beat needs a film height that is a multiple of 4,
+ * so its two windows are even; an id a beat names is lower-case letters, digits and dash; a
+ * caption on a screen beat refuses; a card needs --card-logo, a watermark true on a clip, a
+ * two-shot or a card beat needs --watermark, a caption needs --captions.
  */
 function readBeats(root: Json, film: Film, f: InputFlags): BeatShape[] {
   const raw = asArr(root.beats);
@@ -172,13 +180,17 @@ function readBeats(root: Json, film: Film, f: InputFlags): BeatShape[] {
   // the kind: a beat of a kind this tool does not build
   for (let i = 0; i < raw.length; i++) {
     const kind = asObj(raw[i]).kind;
-    if (kind !== "card" && kind !== "clip" && kind !== "screen") throw new Refusal("kind-not-built", `${shapes[i].n} is of the kind ${show(kind)}, which film:cut does not build`);
+    if (kind !== "card" && kind !== "clip" && kind !== "screen" && kind !== "two-shot") throw new Refusal("kind-not-built", `${shapes[i].n} is of the kind ${show(kind)}, which film:cut does not build`);
     shapes[i].kind = kind;
   }
+  // a two-shot beat cuts the film height in two: both windows have to be even (yuv420p)
+  const split = shapes.find((b) => b.kind === "two-shot");
+  if (split !== undefined && film.height % 4 !== 0) throw new Refusal("two-shot-size", `${split.n} is a two-shot beat and film.height ${show(film.height)} is not a multiple of 4 (two even windows)`);
   // the ids a beat names: they are joined to the input folders
   for (let i = 0; i < raw.length; i++) {
     const o = asObj(raw[i]);
     if (o.source !== undefined) idOk(o.source, shapes[i].kind === "screen" ? "screens[]" : "clips[]");
+    if (o.source_bottom !== undefined) idOk(o.source_bottom, "clips[]");
     if (o.caption !== undefined) idOk(o.caption, "captions[]");
   }
   // caption and watermark
@@ -186,6 +198,7 @@ function readBeats(root: Json, film: Film, f: InputFlags): BeatShape[] {
     const o = asObj(raw[i]);
     const b = shapes[i];
     if (b.kind !== "card") b.source = String(o.source);
+    if (b.kind === "two-shot") b.source_bottom = String(o.source_bottom);
     if (o.caption !== undefined) b.caption = String(o.caption);
     if (b.caption !== null && b.kind === "screen") throw new Refusal("caption-on-screen", `${b.n} is a screen beat with a caption; words on a screen go into its step PNGs`);
     if (b.kind !== "screen") {
@@ -302,7 +315,10 @@ function readShared(f: InputFlags, film: Film, shapes: readonly BeatShape[]): Sh
 function readInputs(s: BeatShape, f: InputFlags, film: Film, shared: Shared, unchanged: boolean): BeatPlan {
   const plan: BeatPlan = { ...s, files: {}, inputs: {}, segment: segmentName(s.n) };
   try {
-    if (s.kind === "clip") {
+    if (s.kind === "two-shot") {
+      plan.files.clip = readMp4Input(f.clips, s.source as string, "clip");
+      plan.files.clipBottom = readMp4Input(f.clips, s.source_bottom as string, "clip");
+    } else if (s.kind === "clip") {
       plan.files.clip = readMp4Input(f.clips, s.source as string, "clip");
     } else if (s.kind === "screen") {
       plan.files.screen = readMp4Input(f.screens, s.source as string, "screen");
@@ -323,6 +339,7 @@ function readInputs(s: BeatShape, f: InputFlags, film: Film, shared: Shared, unc
     if (file !== undefined) plan.inputs[key] = contactSheet.sha256File(file);
   };
   sha("clip_sha256", plan.files.clip);
+  sha("clip_bottom_sha256", plan.files.clipBottom);
   sha("screen_sha256", plan.files.screen);
   sha("caption_sha256", plan.files.caption);
   sha("card_logo_sha256", plan.files.logo);
@@ -337,29 +354,40 @@ function isVideoService(service: unknown): boolean {
   return typeof service === "string" && Object.prototype.hasOwnProperty.call(SERVICE_CAP_GROUPS, service) && SERVICE_CAP_GROUPS[service] === "ai-video";
 }
 
+/** The clip or the two clips a beat plays, as [clips[] id, sha256 of the file]: a clip beat one, a two-shot beat the top shot then the bottom. */
+const paidClipsOf = (p: BeatPlan): [string, string][] =>
+  p.kind === "two-shot"
+    ? [
+        [p.source as string, p.inputs.clip_sha256],
+        [p.source_bottom as string, p.inputs.clip_bottom_sha256],
+      ]
+    : p.kind === "clip"
+      ? [[p.source as string, p.inputs.clip_sha256]]
+      : [];
+
 /**
- * Each clip beat shows its two papers before the first encode, in beat order. The spend rule
- * reads by file hash (film-spec/1 holds no attempt id): among the lines of the --spend files
- * whose file_sha256 is the sha256 of the clip file, one is a kind outcome of status ok, and one
- * of those has a service of the AI video group. Then the clip look record of that sha256
- * passes (the verdict of video/clipLook.ts, which clip:edit asks for too).
+ * Each clip beat, and each clip of a two-shot beat, shows its two papers before the first
+ * encode, in beat order. The spend rule reads by file hash (film-spec/1 holds no attempt id):
+ * among the lines of the --spend files whose file_sha256 is the sha256 of the clip file, one is
+ * a kind outcome of status ok, and one of those has a service of the AI video group. Then the
+ * clip look record of that sha256 passes (the verdict of video/clipLook.ts, which clip:edit
+ * asks for too).
  */
 function paidClipGate(plans: readonly BeatPlan[], spend: readonly string[] | undefined, lookDir: string | undefined): void {
-  const clips = plans.filter((p) => p.kind === "clip");
+  const clips = plans.flatMap(paidClipsOf);
   if (spend === undefined || spend.length === 0) {
-    if (clips.length > 0) throw new Refusal("spend-missing", "the spec holds a clip beat and --spend names no file");
+    if (clips.length > 0) throw new Refusal("spend-missing", "the spec holds a clip or a two-shot beat and --spend names no file");
     return;
   }
   const read = readSpend([...spend]);
   if ("unreadable" in read) throw new Refusal("spend-unreadable", read.unreadable);
   const lines: SpendLine[] = read.lines;
-  for (const p of clips) {
-    const sha256 = p.inputs.clip_sha256;
+  for (const [id, sha256] of clips) {
     const own = lines.filter((l) => l.file_sha256 === sha256);
     const ok = own.filter((l) => l.kind === "outcome" && l.status === "ok");
-    if (ok.length === 0) throw new Refusal("not-in-spend", `clip ${p.source} sha256=${sha256} has no outcome line of status ok with that sha256 in --spend`);
-    if (!ok.some((l) => isVideoService(l.service))) throw new Refusal("spend-not-video", `clip ${p.source} sha256=${sha256} has no outcome line of status ok of a service of the AI video group in --spend`);
-    const refusal = clipLookRefusal(String(p.source), sha256, checkClipLook(lookDir, sha256));
+    if (ok.length === 0) throw new Refusal("not-in-spend", `clip ${id} sha256=${sha256} has no outcome line of status ok with that sha256 in --spend`);
+    if (!ok.some((l) => isVideoService(l.service))) throw new Refusal("spend-not-video", `clip ${id} sha256=${sha256} has no outcome line of status ok of a service of the AI video group in --spend`);
+    const refusal = clipLookRefusal(id, sha256, checkClipLook(lookDir, sha256));
     if (refusal !== null) throw new Refusal(refusal.code, refusal.detail);
   }
 }
@@ -500,20 +528,25 @@ function fraction(s: string): { n: number; d: number } | null {
 }
 
 /**
- * The clips (check step 8): each is read as video, upright, and holds at least the frames of
- * its beat once its frames run at the film fps. A short clip is refused, not padded.
+ * The clips (check step 8): each clip of a clip beat and of a two-shot beat is read as video,
+ * upright, and holds at least the frames of its beat once its frames run at the film fps. A
+ * short clip is refused, not padded. Both clips of a two-shot beat are read: the stack would
+ * pad a short bottom clip with its last frame and give no error.
  */
 function probeClips(plans: readonly BeatPlan[], film: Film): void {
   for (const p of plans) {
-    if (p.kind !== "clip") continue;
-    const shape = filmCutProbe.shape(p.files.clip as string);
-    if (shape === null || !Number.isInteger(shape.width) || shape.width < 2 || shape.height < 2) throw new Refusal("clip-bad", `${p.source} (beat ${p.n}) cannot be read as video by ffprobe`);
-    if (shape.rotation % 360 !== 0) throw new Refusal("clip-bad", `${p.source} (beat ${p.n}) is turned by ${shape.rotation} degrees; film:cut reads no display matrix`);
-    const rate = fraction(shape.avgRate) ?? fraction(shape.rate);
-    if (rate === null) throw new Refusal("clip-bad", `${p.source} (beat ${p.n}) has no frame rate above 0`);
-    // the clip's frames times the film fps, divided by the clip's rate, against the frames of the beat
-    if (shape.frames * film.fps * rate.d < p.frames * rate.n) {
-      throw new Refusal("clip-short", `${p.source} (beat ${p.n}) holds ${shape.frames} frames at ${rate.n}/${rate.d}, under the ${p.frames} frames of the beat at ${film.fps} fps`);
+    if (p.kind !== "clip" && p.kind !== "two-shot") continue;
+    const files: [string, string][] = p.kind === "two-shot" ? [[p.source as string, p.files.clip as string], [p.source_bottom as string, p.files.clipBottom as string]] : [[p.source as string, p.files.clip as string]];
+    for (const [id, file] of files) {
+      const shape = filmCutProbe.shape(file);
+      if (shape === null || !Number.isInteger(shape.width) || shape.width < 2 || shape.height < 2) throw new Refusal("clip-bad", `${id} (beat ${p.n}) cannot be read as video by ffprobe`);
+      if (shape.rotation % 360 !== 0) throw new Refusal("clip-bad", `${id} (beat ${p.n}) is turned by ${shape.rotation} degrees; film:cut reads no display matrix`);
+      const rate = fraction(shape.avgRate) ?? fraction(shape.rate);
+      if (rate === null) throw new Refusal("clip-bad", `${id} (beat ${p.n}) has no frame rate above 0`);
+      // the clip's frames times the film fps, divided by the clip's rate, against the frames of the beat
+      if (shape.frames * film.fps * rate.d < p.frames * rate.n) {
+        throw new Refusal("clip-short", `${id} (beat ${p.n}) holds ${shape.frames} frames at ${rate.n}/${rate.d}, under the ${p.frames} frames of the beat at ${film.fps} fps`);
+      }
     }
   }
 }
@@ -549,10 +582,13 @@ function setparamsOf(tags: Tags): string {
 }
 
 /**
- * Encode the segment of a card or a clip beat into the staging folder. A card is a white frame
- * with the logo in the centre. A clip runs at the film fps, is scaled to cover the film size
- * and centre-cropped, and its first frames are used. The tail of the two graphs, in this
- * order: the caption overlay, the pill overlay, yuv420p, the colour tags.
+ * Encode the segment of a card, a clip or a two-shot beat into the staging folder. A card is a
+ * white frame with the logo in the centre. A clip runs at the film fps, is scaled to cover the
+ * film size and centre-cropped, and its first frames are used. A two-shot beat does the same to
+ * each of its two clips into a window of the film width and half the film height, and stacks
+ * the top window over the bottom one (`vstack`); frame k of the beat shows frame k of each
+ * clip. The tail of the graphs, in this order: the caption overlay, the pill overlay, yuv420p,
+ * the colour tags.
  */
 function encodeSegment(ffmpeg: string, film: Film, p: BeatPlan, tags: Tags, file: string): void {
   const inputs: string[] = [];
@@ -561,16 +597,21 @@ function encodeSegment(ffmpeg: string, film: Film, p: BeatPlan, tags: Tags, file
   const fps = film.fps;
   let cur = "base";
   let next = 1;
+  /** A clip into a window of w x h: the film fps, cover, centre crop, the first frames of the beat. */
+  const window = (k: number, w: number, h: number, out: string): string => `[${k}:v]fps=${fps},scale=${w}:${h}:force_original_aspect_ratio=increase:flags=lanczos,crop=${w}:${h},trim=end_frame=${f},setpts=N/${fps}/TB,format=yuv420p,setsar=1[${out}]`;
   if (p.kind === "card") {
     inputs.push("-f", "lavfi", "-i", `color=c=white:s=${film.width}x${film.height}:r=${fps}`, "-i", p.files.logo as string);
     graph.push("[0:v]format=yuv420p[bg]", "[1:v]format=yuva420p[logo]", `[bg][logo]overlay=(W-w)/2:(H-h)/2:format=yuv420,trim=end_frame=${f},setpts=N/${fps}/TB[base]`);
     next = 2;
+  } else if (p.kind === "two-shot") {
+    // two windows of the film width and half the film height: the top shot over the bottom one
+    const half = film.height / 2;
+    inputs.push("-i", p.files.clip as string, "-i", p.files.clipBottom as string);
+    graph.push(window(0, film.width, half, "top"), window(1, film.width, half, "bottom"), "[top][bottom]vstack=inputs=2[base]");
+    next = 2;
   } else {
     inputs.push("-i", p.files.clip as string);
-    graph.push(
-      `[0:v]fps=${fps},scale=${film.width}:${film.height}:force_original_aspect_ratio=increase:flags=lanczos,crop=${film.width}:${film.height},` +
-        `trim=end_frame=${f},setpts=N/${fps}/TB,format=yuv420p,setsar=1[base]`,
-    );
+    graph.push(window(0, film.width, film.height, "base"));
   }
   const layer = (place: string, png: string | undefined): void => {
     if (png === undefined) return;
@@ -781,6 +822,7 @@ const isSha = (v: unknown): v is string => typeof v === "string" && SHA_RE.test(
 /** The input keys a beat of this kind, caption and watermark names, in the order of the record. */
 function inputKeysOf(kind: BeatKind, caption: string | null, watermark: boolean): string[] {
   const keys: string[] = [];
+  if (kind === "two-shot") keys.push("clip_sha256", "clip_bottom_sha256");
   if (kind === "clip") keys.push("clip_sha256");
   if (kind === "screen") keys.push("screen_sha256");
   if (kind === "card") keys.push("card_logo_sha256");
@@ -794,7 +836,9 @@ function inputKeysOf(kind: BeatKind, caption: string | null, watermark: boolean)
  * a folder that does not hold exactly one `*.cut.json` file, a file that is not JSON of the
  * schema film-cut/1, a name that would leave the folder (`segment` is `beat-<n>.mp4` with n a
  * whole number from 1 to BEAT_N_MAX; `picture.file` is `<slug>.picture.mp4` of the record's
- * film), a sha256 that is not 64 hex, a beat of 0 frames, and a beat n used twice.
+ * film), a sha256 that is not 64 hex, a beat of 0 frames, and a beat n used twice. A two-shot
+ * beat has to name its `source_bottom` id and its `clip_bottom_sha256`; a beat of another kind
+ * holds neither.
  */
 export function readCutRecord(dir: string): CutRecord {
   const bad = (detail: string): Refusal => new Refusal("record-bad", `${dir}: ${detail}`);
@@ -856,7 +900,7 @@ export function readCutRecord(dir: string): CutRecord {
     if (!isWhole(b.n) || b.n < 1 || b.n > BEAT_N_MAX) throw bad(`${at} n ${show(b.n)} is not a whole number from 1 to ${BEAT_N_MAX}`);
     if (seenN.has(b.n)) throw bad(`beat ${b.n} is used twice`);
     seenN.add(b.n);
-    if (b.kind !== "card" && b.kind !== "clip" && b.kind !== "screen") throw bad(`beat ${b.n} kind ${show(b.kind)} is not card, clip or screen`);
+    if (b.kind !== "card" && b.kind !== "clip" && b.kind !== "screen" && b.kind !== "two-shot") throw bad(`beat ${b.n} kind ${show(b.kind)} is not card, clip, screen or two-shot`);
     const kind = b.kind;
     if (typeof b.seconds !== "number" || !(b.seconds > 0)) throw bad(`beat ${b.n} seconds ${show(b.seconds)} is not a number above 0`);
     if (!isWhole(b.frames) || b.frames < 1) throw bad(`beat ${b.n} frames ${show(b.frames)} is not a whole number above 0`);
@@ -865,6 +909,11 @@ export function readCutRecord(dir: string): CutRecord {
       if (b[k] !== null && !isId(b[k])) throw bad(`beat ${b.n} ${k} ${show(b[k])} is neither an id nor null`);
     }
     const source = b.source as string | null;
+    // the bottom shot of a two-shot beat: an id on that kind alone
+    const bottom = b.source_bottom;
+    if (kind === "two-shot" ? !isId(bottom) : bottom !== undefined) {
+      throw bad(`beat ${b.n} ${kind === "two-shot" ? (bottom === undefined ? "source_bottom is missing" : `source_bottom ${show(bottom)} is not an id`) : `of the kind ${kind} holds a source_bottom`}`);
+    }
     const caption = b.caption as string | null;
     if ((kind === "card") !== (source === null)) throw bad(`beat ${b.n} of the kind ${kind} ${source === null ? "names no source" : "names a source"}`);
     if (kind === "screen" && caption !== null) throw bad(`beat ${b.n} is a screen beat with a caption`);
@@ -879,6 +928,7 @@ export function readCutRecord(dir: string): CutRecord {
     if (!isSha(segmentSha)) throw bad(`beat ${b.n} segment_sha256 ${show(segmentSha)} is not 64 hex`);
     const beat: CutBeat = { n: b.n, kind, seconds: b.seconds, frames: b.frames, start_frame: start, source, caption, watermark, inputs: {}, segment: segmentName(b.n), segment_sha256: segmentSha };
     for (const k of want) beat.inputs[k] = inputs[k] as string;
+    if (kind === "two-shot") beat.source_bottom = bottom as string;
     start += b.frames;
     return beat;
   });
@@ -955,9 +1005,9 @@ export interface CliResult {
 export interface InputFlags {
   clips: string;
   screens: string;
-  /** The JSON-lines files of the spend record; a clip beat needs them. */
+  /** The JSON-lines files of the spend record; a clip or a two-shot beat needs them. */
   spend?: string[];
-  /** The look folder of the clip look records; a clip beat needs a passing one. */
+  /** The look folder of the clip look records; a clip or a two-shot beat needs a passing one. */
   clipLook?: string;
   /** The folder of the caption PNGs. */
   captions?: string;
@@ -1128,7 +1178,8 @@ function assemble(o: Assemble): { lines: string[]; record: CutRecord } {
       }
       const sha = contactSheet.sha256File(file);
       lines.push(`film-cut beat=${p.n} kind=${p.kind} frames=${p.frames} sha256=${sha}`);
-      beats.push({ n: p.n, kind: p.kind, seconds: p.seconds, frames: p.frames, start_frame: start, source: p.source, caption: p.caption, watermark: p.watermark, inputs: { ...p.inputs }, segment: p.segment, segment_sha256: sha });
+      // source_bottom sits on a two-shot beat alone: a beat of another kind keeps the bytes of its record
+      beats.push({ n: p.n, kind: p.kind, seconds: p.seconds, frames: p.frames, start_frame: start, source: p.source, source_bottom: p.kind === "two-shot" ? (p.source_bottom as string) : undefined, caption: p.caption, watermark: p.watermark, inputs: { ...p.inputs }, segment: p.segment, segment_sha256: sha });
       start += p.frames;
     }
     const stream = checkSegments(segDir, plans, film);
@@ -1196,8 +1247,8 @@ function buildCut(a: BuildArgs): string[] {
 /**
  * A recut of the cut in --from into --out. The named beats are built again with the checks of
  * a build. A beat that is not named keeps its old segment when its kind, seconds, source,
- * caption and watermark and the sha256 of its input files equal the old record; else
- * beat-changed. The paid clip gate runs on the named beats alone.
+ * source_bottom, caption and watermark and the sha256 of its input files equal the old record;
+ * else beat-changed. The paid clip gate runs on the named beats alone, on each clip they play.
  */
 function recutCut(a: RecutArgs): string[] {
   const out = checkOutFolder(a.out);
@@ -1226,9 +1277,9 @@ function recutCut(a: RecutArgs): string[] {
       continue;
     }
     const p = readInputs(s, a, film, shared, true);
-    const same = ob.kind === s.kind && ob.seconds === s.seconds && ob.frames === s.frames && ob.source === s.source && ob.caption === s.caption && ob.watermark === s.watermark && INPUT_KEYS.every((k) => (ob.inputs[k] ?? null) === (p.inputs[k] ?? null));
+    const same = ob.kind === s.kind && ob.seconds === s.seconds && ob.frames === s.frames && ob.source === s.source && ob.source_bottom === s.source_bottom && ob.caption === s.caption && ob.watermark === s.watermark && INPUT_KEYS.every((k) => (ob.inputs[k] ?? null) === (p.inputs[k] ?? null));
     if (!same) {
-      throw new Refusal("beat-changed", `${s.n} is not named in --beats and differs from the old cut; name it in --beats, or keep its kind, seconds, source, caption, watermark and input files`);
+      throw new Refusal("beat-changed", `${s.n} is not named in --beats and differs from the old cut; name it in --beats, or keep its kind, seconds, source, source_bottom, caption, watermark and input files`);
     }
     plans.push({ ...p, inputs: { ...ob.inputs } });
     copies.set(s.n, { file: path.join(fromSeg, ob.segment), sha: ob.segment_sha256 });
