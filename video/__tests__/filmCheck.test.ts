@@ -8,8 +8,9 @@
  * that encode or decode are skipped, with the reason in the name, on win32 and where the system
  * ffmpeg is missing off linux; on linux without it they fail instead (the CI job installs it).
  * The hostile inputs run in-process and once more through the built tool (node, tsx and
- * tools/filmCheck.ts), and that case prints each line and exit code for the PR body. No paid
- * call. No file of a real film is read.
+ * tools/filmCheck.ts), and that case prints each line and exit code for the PR body, except the
+ * two no-ffmpeg rows (hasSystemFfmpeg spied to false), which run in-process only: the tool
+ * finds the Homebrew ffmpeg before PATH. No paid call. No file of a real film is read.
  */
 
 import { spawnSync } from "child_process";
@@ -880,6 +881,45 @@ describe("[3] beat frames", () => {
     expect(rec.beats.map((b: Any) => b.seconds)).toEqual([0.5, 0.6, 0.4, 0.5]);
     expect(verifyCut(B.a.cut).code).toBe(0);
   });
+
+  /** The FAIL lines of the beats part of a run on a copy of the first cut whose record is edited. */
+  const beatsFaults = (edit: (rec: Any) => void): string[] => {
+    const cut = cloneCut(B.a.cut);
+    editRecord(cut, edit);
+    const r = run(args(B.a.w.spec, B.a.film, cut));
+    expect([r.code, r.err]).toEqual([1, ""]);
+    return outLines(r).filter((l) => l.startsWith("FAIL beats"));
+  };
+
+  ffTest("[3] a record with fewer beats than the spec prints the count line", () => {
+    const faults = beatsFaults((rec) => {
+      rec.beats.pop();
+    });
+    expect(faults).toContain("FAIL beats count 3 spec 4");
+  });
+
+  ffTest("[3] a record beat with another n than the spec's prints its own line", () => {
+    // the n of beat 1 is 7 (its segment name follows the n): the n line names the spec's beat 1
+    expect(
+      beatsFaults((rec) => {
+        rec.beats[0].n = 7;
+        rec.beats[0].segment = "beat-7.mp4";
+      }),
+    ).toContain("FAIL beats beat 1 n 7 spec 1");
+  });
+
+  ffTest("[3] a record beat with another kind than the spec's prints its own line", () => {
+    // beat 2 is a screen in the record (its inputs follow the kind) and a clip in the spec
+    expect(
+      beatsFaults((rec) => {
+        const b = rec.beats[1];
+        b.kind = "screen";
+        b.caption = null;
+        b.watermark = false;
+        b.inputs = { screen_sha256: sha("a made-up screen") };
+      }),
+    ).toContain("FAIL beats beat 2 kind screen spec clip");
+  });
 });
 
 // ── (4) the flicker rule on the final film ────────────────────────────────────────────────
@@ -938,6 +978,14 @@ describe("[6] spend report", () => {
       `spend-item attempt=${C4} usd=0.15 reached=no`,
       "PASS film-check",
     ]);
+  });
+
+  ffTest("[6] a clip of the cut that a paid clip of the spec's spend file reached prints no reused=yes line, whatever an extra --spend file holds", () => {
+    const w = B.a.w;
+    const same = writeLines(w.spend, "same.jsonl", clip(att(8), sha2()));
+    const lines = outLines(run(args(w.spec, B.a.film, B.a.cut, [same])));
+    expect(lines.filter((l) => l.includes("reused"))).toEqual([]);
+    expect(lines).toContain(REPORT);
   });
 
   ffTest("[6] a clip of the cut found only in an extra --spend file prints reused=yes and adds nothing to the totals", () => {

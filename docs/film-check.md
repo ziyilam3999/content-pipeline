@@ -67,7 +67,7 @@ The film's width, height and rate are the spec's, and its frame count is the sum
 | `FAIL shape frames film <x> spec <y>` | another frame count |
 
 The length against `film.max_seconds` is left to the `too-long` fault of `film:spec check`:
-`stepFrames` rounds, and the rounding can add less than half a frame per beat.
+`stepFrames` rounds, and the rounding can add at most half a frame per beat.
 
 ### beats
 
@@ -203,7 +203,9 @@ Each is the first word of a stderr line, and the run exits 2.
 - A spend line written outside the paid tools is summed as it is, and an `attempt_id` is taken
   as the lines give it.
 - A film of another size or rate fails the shape part, and its flicker windows are then read on
-  frames that may not line up; the FAIL lines of shape and beats say so first.
+  frames that may not line up; the FAIL line of shape says so first, and a film of another size
+  also fails picture (its frames differ from the cut picture's). The beats part does not read the
+  film.
 
 ## Not in this ticket
 
