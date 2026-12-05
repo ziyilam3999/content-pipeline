@@ -20,6 +20,9 @@
  * A70 (ticket 8b): each place a shot shows has one reference still (`place_refs`) and each
  * made-up person of the film one (`cast`); a shot names the people it shows (`people`). The
  * still and clip looks set a shot beside those references (docs/getspace-still-look.md).
+ *
+ * A69 (two-shot, for video 3): a beat of the kind `two-shot` shows two clips at once, `source`
+ * on top and `source_bottom` below. Both are clips[] ids and they differ.
  */
 
 import * as crypto from "crypto";
@@ -35,7 +38,7 @@ export const SPEC_SCHEMA = "film-spec/1";
 export const PASS_LINE = "PASS film-spec";
 
 export const TOP_KEYS = ["schema", "film", "budget", "beats", "lines", "captions", "stills", "clips", "screens", "cars", "car_park", "place_refs", "cast", "facts"];
-export const BEAT_KINDS = ["card", "clip", "screen", "clip-inset"];
+export const BEAT_KINDS = ["card", "clip", "screen", "clip-inset", "two-shot"];
 export const SCENES = ["car", "no-car"];
 /** Where a still or a clip is shot. */
 export const PLACES = ["car-park", "other"];
@@ -412,7 +415,7 @@ export function checkFilmSpec(raw: unknown, tie: PlanTie = {}): string[] {
   const maxSeconds = film.max_seconds;
   if (!positive(maxSeconds)) f.push(`spec-invalid film.max_seconds ${show(maxSeconds)} is not a number above 0`);
 
-  // beats: kind, source, inset screen, line and caption; seconds count to the length
+  // beats: kind, source, the bottom shot of a two-shot, inset screen, line and caption; seconds count to the length
   const beats = asArr(root.beats);
   if (!Array.isArray(root.beats)) f.push("spec-invalid beats is not a list");
   let lengthMs = 0;
@@ -430,7 +433,7 @@ export function checkFilmSpec(raw: unknown, tie: PlanTie = {}): string[] {
     if (kind === undefined || !BEAT_KINDS.includes(kind)) {
       f.push(`spec-invalid ${at} kind ${show(o.kind)} is not one of ${BEAT_KINDS.join("|")}`);
     }
-    const takesClip = kind === "clip" || kind === "clip-inset";
+    const takesClip = kind === "clip" || kind === "clip-inset" || kind === "two-shot";
     const takesScreen = kind === "screen";
     const source = str(o.source);
     if (source === undefined && o.source !== undefined) f.push(`ref-missing ${at} source ${show(o.source)}`);
@@ -438,8 +441,16 @@ export function checkFilmSpec(raw: unknown, tie: PlanTie = {}): string[] {
     else if (source !== undefined && kind === "card") f.push(`ref-missing ${source} beat ${at} is a card and takes no source`);
     else if (source !== undefined && (takesClip || takesScreen)) {
       const pool = takesScreen ? screens : clips;
-      if (!pool.has(source)) f.push(`ref-missing ${source}`);
+      // a two-shot beat is named with its field, as source_bottom is below
+      if (!pool.has(source)) f.push(kind === "two-shot" ? `ref-missing ${at} source ${source} is not a clips[] id` : `ref-missing ${source}`);
     }
+    // a two-shot beat shows two clips: source on top and source_bottom below; the key sits on that kind alone
+    const bottom = str(o.source_bottom);
+    if (kind === "two-shot") {
+      if (bottom === undefined) f.push(`ref-missing ${at} source_bottom ${o.source_bottom === undefined ? "is missing" : show(o.source_bottom)}`);
+      else if (!clips.has(bottom)) f.push(`ref-missing ${at} source_bottom ${bottom} is not a clips[] id`);
+      else if (bottom === source) f.push(`two-shot-bad ${show(o.n)} same`);
+    } else if (o.source_bottom !== undefined) f.push(`two-shot-bad ${show(o.n)} kind`);
     // a clip-inset beat is one with a screen inset: absent, not a string or unknown all refuse
     const inset = str(o.inset_screen);
     if (o.inset_screen !== undefined && kind !== "clip-inset") f.push(`ui-over-footage ${show(o.n)}`);

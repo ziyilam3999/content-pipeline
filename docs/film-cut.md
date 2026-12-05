@@ -23,13 +23,13 @@ build and recut take the same input flags:
   (`docs/film-screens.md`).
 - `--out <dir>`: where the cut goes. A real folder outside any repo that holds no cut.
 - `--spend <file>`: a JSON-lines file of the spend record. It may be given more than once
-  (older lines move to archive files). A clip beat needs one.
+  (older lines move to archive files). A clip beat or a two-shot beat needs one.
 - `--clip-look <dir>`: the folder of the clip look records (`docs/getspace-clip-look.md`). A
-  clip beat needs a passing one.
+  clip beat or a two-shot beat needs a passing one.
 - `--captions <dir>`: the folder that holds `<captions[] id>.png`. The local ffmpeg has no text
   filter, so a caption is a PNG made outside the repo.
 - `--card-logo <png>`: the logo of each card beat.
-- `--watermark <png>`: the pill of each clip or card beat with `watermark: true`.
+- `--watermark <png>`: the pill of each clip, two-shot or card beat with `watermark: true`.
 
 verify takes `--cut <dir>`, the `--out` of a build or a recut. recut also takes `--from <cut dir>`
 (the cut whose other segments are kept) and `--beats <n,n,..>` (the beats to build again), and
@@ -61,6 +61,16 @@ The frames of a beat are the frames of its `seconds` at `film.fps` (`stepFrames`
 - `clip`: `<clips>/<source>.mp4`, run at the film fps, scaled to cover the film size and
   centre-cropped. Its first frames are used: a clip longer than its beat is cut, a clip with
   fewer frames than its beat refuses (`clip-short`); it is not padded.
+- `two-shot`: two clips at once, `<clips>/<source>.mp4` on top and `<clips>/<source_bottom>.mp4`
+  below. The frame is cut into two windows of the film width and half the film height: the top
+  window is rows 0 to `height / 2 - 1`, the bottom window the rest. Each clip is treated as a
+  `clip` beat treats its clip, but into its window: it runs at the film fps, is scaled to cover
+  the window and centre-cropped, and its first frames are used. Frame `k` of the beat shows
+  frame `k` of the top clip and frame `k` of the bottom clip, each counted from the start of
+  its clip at the film fps; there is no offset, no loop and no pad. Both clips go through the
+  paid clip gate and the clip probe: each rule of a `clip` beat holds for each of them, and a
+  clip of either window with fewer frames than the beat refuses `clip-short <its id>`. The tool
+  draws no line and no label between the two shots.
 - `screen`: the segment is a byte copy of `<screens>/<source>.mp4`, the mp4 `film:screens build`
   made, with the pill already on its step PNGs where that tool put it. It is not encoded again:
   a re-encode, and a held tail encoded apart, each moved flicker-strip pixels on one of four real
@@ -71,18 +81,30 @@ The frames of a beat are the frames of its `seconds` at `film.fps` (`stepFrames`
   it.
 - `clip-inset` is refused (`kind-not-built`).
 
-On a clip or a card beat:
+A two-shot beat needs a `film.height` that is a multiple of 4, so that its two windows are even
+(the encode is yuv420p); another height refuses `two-shot-size <n>` before any file is read.
+
+On a clip, a two-shot or a card beat:
 
 - `caption` names a captions[] id: `<captions>/<id>.png`, of the film size, is laid over the
-  frame at 0:0 with its alpha. A `caption` on a screen beat refuses (`caption-on-screen`): words
-  on a screen go into its step PNGs, as the pill does.
+  frame at 0:0 with its alpha. On a two-shot beat the caption is laid over the joined frame,
+  after the stack, so one full-frame PNG can carry words on both windows.
 - `watermark: true`: the `--watermark` pill is laid on top, at `x = width - w - 28`, `y = 16`
-  (the place of `film:screens build`), with the alpha of the PNG.
+  (the place of `film:screens build`), with the alpha of the PNG; on a two-shot beat that place
+  lies in the top window.
+- A `caption` on a screen beat refuses (`caption-on-screen`): words on a screen go into its step
+  PNGs, as the pill does.
+
+Known limits of a two-shot beat: the crop keeps the centre of each clip, so a subject near the
+top or the bottom edge of a tall clip is cut off (a key per window to pick top, centre or bottom
+is not in this ticket); the clip look sheet shows the whole clip, not its window, so the look is
+asked for the clip as it was made and not for the part the film shows.
 
 A beat `n` is a whole number from 1 to 9999 that makes at least one frame. An id a beat names
-(a clips[] or a captions[] id) is lower-case letters, digits and dash: the id is joined to its
-input folder, so `../x` refuses (`id-bad`). The real path of a clip, a screen or a caption file
-lies inside the real path of its folder: a symlink that points out of it refuses.
+(a clips[] or a captions[] id, `source_bottom` too) is lower-case letters, digits and dash: the
+id is joined to its input folder, so `../x` refuses (`id-bad`). The real path of a clip, a
+screen or a caption file lies inside the real path of its folder: a symlink that points out of
+it refuses.
 
 ## The encode
 
@@ -124,7 +146,8 @@ machine with one ffmpeg.
 ## The paid clip gate
 
 Before the first encode (and before the ffmpeg lookup) each clip beat shows two papers, in beat
-order. film-spec/1 holds no attempt id, so the rule reads by the sha256 of the clip file:
+order; a two-shot beat shows them for each of its two clips, the top one then the bottom one.
+film-spec/1 holds no attempt id, so the rule reads by the sha256 of the clip file:
 
 1. **The spend line.** Among the lines of the `--spend` files whose `file_sha256` is the sha256
    of the clip file, one has kind `outcome` and status `ok` (else `not-in-spend`), and one of
@@ -144,10 +167,13 @@ order. film-spec/1 holds no attempt id, so the rule reads by the sha256 of the c
   `color_primaries` (null where the first segment carries no tag) and `extradata_sha256`, as
   read on the first segment.
 - `beats[]`, in cut order. Each beat: `n`, `kind`, `seconds`, `frames`, `start_frame` (0-based,
-  in the picture), `source` (id or null), `caption` (id or null), `watermark` (boolean; false on
-  a screen beat), `inputs` (the sha256 of each input file that applies: `clip_sha256`,
+  in the picture), `source` (id or null; on a `two-shot` beat the top shot), `source_bottom`
+  (the clips[] id of the bottom shot; a two-shot beat holds this key and no other kind does, so
+  the record of a cut with no two-shot beat holds no `source_bottom`), `caption` (id or null),
+  `watermark` (boolean; false on a screen beat), `inputs` (the sha256 of each input file that
+  applies: `clip_sha256`, `clip_bottom_sha256` (the bottom clip of a two-shot beat),
   `screen_sha256`, `caption_sha256`, `card_logo_sha256`, `watermark_sha256`), `segment`
-  (`beat-<n>.mp4`, under `seg/`) and `segment_sha256`.
+  (`beat-<n>.mp4`, under `seg/`) and `segment_sha256`. The schema stays `film-cut/1`.
 - `picture`: `file` (`<slug>.picture.mp4`), `sha256` and `frames`.
 - A recut only: `recut_of` (the sha256 of the record file of the cut it was cut from) and
   `recut_beats` (the beats that were built again).
@@ -181,11 +207,12 @@ each segment and of the picture against that record (`from-changed`). The spec h
 same film: slug, size, fps and the beat numbers in their order (`film-changed`).
 
 - A beat named in `--beats` is built again with each check of a build and the paid clip gate,
-  also when nothing changed. A number the spec does not hold refuses (`beat-unknown`).
-- A beat not named is kept byte for byte when its kind, seconds, frames, source, caption and
-  watermark, and the sha256 of each of its input files read now from the input flags, equal the
-  old record; else `beat-changed <n>`. The watermark is read normalized as the record writes it:
-  false on a screen beat, whatever the spec holds there.
+  also when nothing changed; on a two-shot beat the gate reads both its clips. A number the
+  spec does not hold refuses (`beat-unknown`).
+- A beat not named is kept byte for byte when its kind, seconds, frames, source, source_bottom,
+  caption and watermark, and the sha256 of each of its input files read now from the input
+  flags, equal the old record; else `beat-changed <n>`. The watermark is read normalized as the
+  record writes it: false on a screen beat, whatever the spec holds there.
 - The new record holds `recut_of` and `recut_beats`. The `--from` folder is not touched.
 
 Known limit: the paid clip gate runs on the named beats alone. An unchanged clip beat is held to
@@ -203,14 +230,14 @@ the last check passes (and `.film-cut.part/` is removed on a fault).
 1. The command line (`usage`).
 2. The out folder: `out-inside-repo`, `out-bad`, `out-exists`.
 3. The spec: `spec-invalid`, `spec-not-passed`.
-4. The film and the beats: `size-bad`, `fps-bad`, `beat-bad`, `kind-not-built`, `id-bad`,
-   `caption-on-screen`.
+4. The film and the beats: `size-bad`, `fps-bad`, `beat-bad`, `kind-not-built`,
+   `two-shot-size`, `id-bad`, `caption-on-screen`.
 5. The flags a beat needs: `card-logo-missing`, `watermark-missing`, `caption-bad` (no
    `--captions`).
 6. The files and their hashes: `clip-path`, `screen-path`, `clip-missing`, `screen-missing`,
    `caption-bad`, `card-logo-bad`, `watermark-bad`.
-7. The paid clip gate, per clip beat: `spend-missing`, `spend-unreadable`, `not-in-spend`,
-   `spend-not-video`, `clip-not-looked`, `clip-look-stale`.
+7. The paid clip gate, per clip of a clip beat and of a two-shot beat: `spend-missing`,
+   `spend-unreadable`, `not-in-spend`, `spend-not-video`, `clip-not-looked`, `clip-look-stale`.
 8. ffmpeg and the probes: `ffmpeg-missing`, `clip-bad`, `clip-short`, `screen-shape`,
    `screen-long`, `screen-short`.
 9. The encode into `.film-cut.part/`, the read of the segments, the join, the frame compare, and
@@ -226,32 +253,33 @@ Each is the first word of a stderr line. `<n>` is a beat number, `<id>` an id.
 | Code word | The fault |
 | --- | --- |
 | `usage` | no verb, a verb other than build, verify or recut, an unknown option, an option without a value or given twice (`--spend` may be given more than once), a missing required option, a `--beats` that is not a list of beat numbers used once |
-| `spec-invalid` | a spec file that is missing or not JSON; a `watermark` on a clip or card beat that is not a boolean |
+| `spec-invalid` | a spec file that is missing or not JSON; a `watermark` on a clip, two-shot or card beat that is not a boolean |
 | `spec-not-passed` | the spec does not pass `film:spec check`; the lines of that check follow on stderr |
 | `size-bad` | `film.width` or `film.height` odd or not whole |
 | `fps-bad` | `film.fps` not a whole number from 1 to 60 |
 | `beat-bad` | a beat `n` that is not a whole number from 1 to 9999 (1.5 passes the spec check and refuses here); a `seconds` that makes no frame; a spec with no beat |
 | `kind-not-built` | a beat of the `clip-inset` kind (`kind-not-built <n>`) |
-| `id-bad` | a clips[] or captions[] id a beat names that is not lower-case letters, digits and dash (`../x`) |
+| `two-shot-size` | a `two-shot` beat and a `film.height` that is not a multiple of 4, so its two windows would not both be even (`two-shot-size <n>`) |
+| `id-bad` | a clips[] or captions[] id a beat names (`source`, `source_bottom`, `caption`) that is not lower-case letters, digits and dash (`../x`) |
 | `caption-on-screen` | a `caption` on a screen beat (`caption-on-screen <n>`) |
 | `card-logo-missing` | a card beat and no `--card-logo` |
-| `watermark-missing` | `watermark: true` on a clip or card beat and no `--watermark` (`watermark-missing <n>`) |
+| `watermark-missing` | `watermark: true` on a clip, two-shot or card beat and no `--watermark` (`watermark-missing <n>`) |
 | `caption-bad` | a beat with a caption and no `--captions`; a caption PNG missing, not an 8-bit non-interlaced RGB or RGBA PNG, of another size than the film, or a symlink pointing out of `--captions` |
 | `card-logo-bad` | the `--card-logo` file is not a PNG the reader takes, or is larger than the film |
 | `watermark-bad` | the `--watermark` file is not a PNG the reader takes, or is wider than `width - 28` or taller than `height - 16` |
 | `clip-path` | a clip file that is not a regular file, or whose real path lies outside `--clips` (a symlink pointing out of it) |
-| `clip-missing` | `<source>.mp4` is not in `--clips` |
+| `clip-missing` | `<source>.mp4` or `<source_bottom>.mp4` is not in `--clips` |
 | `screen-path` | a screen file that is not a regular file, or whose real path lies outside `--screens` |
 | `screen-missing` | `<source>.mp4` is not in `--screens` |
-| `spend-missing` | a clip beat and `--spend` names no file |
+| `spend-missing` | a clip beat or a two-shot beat and `--spend` names no file |
 | `spend-unreadable` | a named spend file that is absent, has no final newline, or holds a line that is not a JSON object |
 | `not-in-spend` | no line of the `--spend` files with the sha256 of the clip file has kind `outcome` and status `ok` |
 | `spend-not-video` | no such line has a service of the AI video group |
 | `clip-not-looked` | no passing clip look record for the sha256 of the clip in `--clip-look`, or no `--clip-look` at all |
 | `clip-look-stale` | the clip look record is of another checklist version, or of the four lines (`clip-look/1`) |
 | `ffmpeg-missing` | no system ffmpeg on the machine |
-| `clip-bad` | a clip ffprobe cannot read as video of whole frames (a file of text bytes), or one turned by a display matrix |
-| `clip-short` | a clip with fewer frames than its beat once its frames run at the film fps (`clip-short <source>`) |
+| `clip-bad` | a clip ffprobe cannot read as video of whole frames (a file of text bytes), or one turned by a display matrix; the bottom clip of a two-shot beat is named by its own id |
+| `clip-short` | a clip with fewer frames than its beat once its frames run at the film fps (`clip-short <source>` or `clip-short <source_bottom>`) |
 | `screen-shape` | a screen mp4 ffprobe cannot read, of another size or rate than the film, or with other colour tags than the screen mp4 before it (`screen-shape screen <source> of beat <n> ...`) |
 | `screen-long` | a screen mp4 with more frames than its beat (`screen-long <n>`) |
 | `screen-short` | a screen mp4 with fewer frames than its beat (`screen-short <n>`) |
@@ -261,17 +289,17 @@ Each is the first word of a stderr line. `<n>` is a beat number, `<id>` an id.
 | `seg-params` | a segment whose stream fields differ from the first segment's, a field the probe does not print, or a size or rate that is not the film's (`seg-params <n> <field>`) |
 | `encode-failed` | ffmpeg did not write a segment or the picture; a segment of another frame count than its beat; the picture does not decode to the frames of the segments; the staging folder is removed |
 | `mp4-bad` | a segment or the picture that ffmpeg cannot decode in verify |
-| `record-bad` | a cut folder without exactly one `*.cut.json`, one that is not JSON of the schema `film-cut/1`, a `segment` other than `beat-<n>.mp4` (one with `..`, a slash or a backslash), a `picture.file` other than `<slug>.picture.mp4`, a sha256 that is not 64 hex, a beat of 0 frames, a beat `n` used twice, an `inputs` list or a `start_frame` that does not match |
+| `record-bad` | a cut folder without exactly one `*.cut.json`, one that is not JSON of the schema `film-cut/1`, a `segment` other than `beat-<n>.mp4` (one with `..`, a slash or a backslash), a `picture.file` other than `<slug>.picture.mp4`, a sha256 that is not 64 hex, a beat of 0 frames, a beat `n` used twice, an `inputs` list or a `start_frame` that does not match; a `two-shot` beat with no `source_bottom` id or with no `clip_bottom_sha256` among its `inputs`; a `source_bottom` on a beat of another kind |
 | `from-changed` | a segment or the picture of `--from` whose sha256 is not the one in its record (`from-changed <name>`) |
 | `film-changed` | the spec of a recut is not the film of the old cut: slug, size, fps or the beat numbers in order |
 | `beat-unknown` | a number in `--beats` the spec does not hold (`beat-unknown <n>`) |
-| `beat-changed` | a beat not named in `--beats` whose kind, seconds, source, caption, watermark or input hashes differ from the old record (`beat-changed <n>`) |
+| `beat-changed` | a beat not named in `--beats` whose kind, seconds, frames, source, source_bottom, caption, watermark or input hashes differ from the old record (`beat-changed <n>`) |
 
 The lines of build and recut, on stdout:
 
 | Line | The statement |
 | --- | --- |
-| `film-cut beat=<n> kind=<kind> frames=<f> sha256=<hex>` | the segment of the beat was made or copied, with its frames and its sha256 |
+| `film-cut beat=<n> kind=<kind> frames=<f> sha256=<hex>` | the segment of the beat was made or copied, with its frames and its sha256; `<kind>` is `card`, `clip`, `screen` or `two-shot` |
 | `film-cut picture frames=<sum> sha256=<hex>` | the picture was joined, with the sum of the frames and its sha256 |
 | `PASS film-cut` | the last line of a build or a recut that passed |
 
@@ -289,3 +317,8 @@ held last frame on a screen beat; a caption on a screen beat; a fade on a card; 
 (`tools/clipSound.ts` stays the mix step); drawing captions or the logo; the flicker test of the
 final film and the spend report (ticket a69-film-check); tying a clip to its spend line by
 attempt id; changes to clip:edit, clip:look, film:spec, film:screens or film:budget.
+
+Not in the two-shot ticket: side-by-side (left and right) windows; windows of unequal height;
+more than two shots; a screen or a card in a window; a crop place other than the centre; a start
+offset, slow motion or a loop per clip; a drawn divider line or a label made by the tool; the
+`clip-inset` kind; sound; the video 3 film spec itself.

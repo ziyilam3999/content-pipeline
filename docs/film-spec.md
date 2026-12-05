@@ -57,10 +57,12 @@ The top-level keys are `schema`, `film`, `budget`, `beats`, `lines`, `captions`,
 - `budget` — see Budget.
 - `beats[]` — one item per beat:
   - `n` — the number of the beat, used once.
-  - `kind` — `card`, `clip`, `screen` or `clip-inset`.
+  - `kind` — `card`, `clip`, `screen`, `clip-inset` or `two-shot`.
   - `seconds` — a number above 0.
-  - `source` — the clips[] id of a `clip` or `clip-inset` beat, the screens[] id of a `screen`
-    beat. A `card` beat has no `source`.
+  - `source` — the clips[] id of a `clip`, `clip-inset` or `two-shot` beat, the screens[] id
+    of a `screen` beat; on a `two-shot` beat it is the top shot. A `card` beat has no `source`.
+  - `source_bottom` — the clips[] id of the bottom shot, on a `two-shot` beat only. It differs
+    from `source` (`two-shot-bad`).
   - `inset_screen` — a screens[] id, on a `clip-inset` beat only.
   - `line` — a lines[] id, if the beat has narration.
   - `caption` — a captions[] id, if the beat has a caption.
@@ -101,6 +103,11 @@ shows none.
 
 `film:cut` does not build the `clip-inset` kind yet; the spec may hold it and this check passes it.
 
+A `two-shot` beat (video 3) shows two shots at once, the top one and the bottom one: it names
+two clips[] ids, `source` and `source_bottom`, and holds `seconds`, `line`, `caption` and
+`watermark` as a `clip` beat does. This check asks that both ids are clips[] ids and that they
+differ; the layout is in `docs/film-cut.md`.
+
 ## Budget
 
 - `budget.ledger` — the name of the spend file: a file name or a relative path with no `..` part
@@ -118,7 +125,7 @@ The still prices, the clip prices and `reserve_usd` are summed as whole micro-US
 
 | Code word | The fault |
 | --- | --- |
-| `spec-invalid` | another schema; an unknown top-level key; a list that is not a list; an item with no id or an id used twice; a beat kind outside the four; `film.max_seconds` or a beat `seconds` missing or not above 0; a `pillar_side` outside left and right; `reserve_usd` or a `price_usd` missing, not finite or below 0; a `place_refs` key that is `other` or outside the places, or a value that is not an object with the one key `still` (naming the key) |
+| `spec-invalid` | another schema; an unknown top-level key; a list that is not a list; an item with no id or an id used twice; a beat kind outside the five; `film.max_seconds` or a beat `seconds` missing or not above 0; a `pillar_side` outside left and right; `reserve_usd` or a `price_usd` missing, not finite or below 0; a `place_refs` key that is `other` or outside the places, or a value that is not an object with the one key `still` (naming the key) |
 | `too-long` | the beat seconds sum above `film.max_seconds` |
 | `scene-missing` | a still with no `scene`, or a `scene` outside `car` and `no-car` |
 | `look-field-missing` | a `car` still, or a still with no `scene` or an unknown one, with no `driver_side`, `pillar_side` or `door_room` |
@@ -134,7 +141,8 @@ The still prices, the clip prices and `reserve_usd` are summed as whole micro-US
 | `ledger-path` | a ledger that is absolute, holds a `..` part or starts with a tilde |
 | `cap-above-engine` | `budget.cap_usd` above `PAID_SPEND_CAP_USD` |
 | `over-budget` | the prices plus `reserve_usd` above `budget.cap_usd` |
-| `ref-missing` | an id a beat, a clip, a still, a screen or a `place_refs` entry names that the spec does not hold (a `cars` id, a `car_text` car, the `still` of a place reference); a beat whose kind and source kind disagree |
+| `ref-missing` | an id a beat, a clip, a still, a screen or a `place_refs` entry names that the spec does not hold (a `cars` id, a `car_text` car, the `still` of a place reference); a beat whose kind and source kind disagree; the `source` or the `source_bottom` of a `two-shot` beat that is absent, not a string or not a clips[] id (`ref-missing beat 2 source_bottom is missing`, `ref-missing beat 2 source_bottom home is not a clips[] id`) |
+| `two-shot-bad` | the `source_bottom` of a `two-shot` beat equal to its `source` (`two-shot-bad <n> same`); a `source_bottom` on a beat of another kind (`two-shot-bad <n> kind`) |
 | `car-invalid` | `cars` absent or not a list; a car whose `id` is missing or not lower-case letters, digits and dash; a `role` outside `giver`, `seeker`, `other`; a `colour` that is not one or two words of lower-case letters whose last word is a colour word; a `body` missing, not one word of lower-case letters, or a colour word |
 | `car-twice` | the same cars[] id twice; a second car of role `giver` or of role `seeker` |
 | `car-list-missing` | a still or clip with no `cars` or a `cars` that is not a list; a `car` still with `cars: []`; a `no-car` still with a car in `cars`; the same car id twice in one shot (one line) |
@@ -162,7 +170,9 @@ holds no digit and no number word of `NUMBER_WORDS` in `video/getspaceStoryboard
 on screen.
 
 A `clip` beat takes a clips[] id as its `source`, a `screen` beat a screens[] id, and a `card`
-beat none; the other way round refuses with `ref-missing`.
+beat none; the other way round refuses with `ref-missing`. A `two-shot` beat takes a clips[] id
+as its `source` and another as its `source_bottom`; a screens[] id in either refuses with
+`ref-missing`, and a `source_bottom` on a beat of another kind with `two-shot-bad <n> kind`.
 
 ## Place and character references (A71)
 

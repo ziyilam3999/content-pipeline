@@ -2,7 +2,9 @@
 
 `film:check` reads a finished film, the `film-spec/1` file it was made from and the cut folder
 of `film:cut` (`docs/film-cut.md`), and holds the three to each other. It is the last gate
-before the eye and the ear: a film it refuses with a FAIL line is not sent on.
+before the eye and the ear: a film it refuses with a FAIL line is not sent on. A beat of the
+kind `two-shot` plays two clips, a top one (`source`) and a bottom one (`source_bottom`), and
+the check reads both.
 
     npm run film:check -- --spec <file> --film <mp4> --cut <dir> [--spend <file>]...
 
@@ -82,7 +84,7 @@ closes the hole for itself.
 | `PASS beats` | none of the faults below |
 | `FAIL beats spec_sha256` | the `spec_sha256` of the record is not the sha256 of the `--spec` file |
 | `FAIL beats count <record> spec <spec>` | the record holds another number of beats than the spec |
-| `FAIL beats beat <n> <field> <record> spec <spec>` | a beat whose `n`, `kind`, `source` or `seconds` is not the spec's; `<n>` is the spec's beat number at that place, and a missing source prints `null` |
+| `FAIL beats beat <n> <field> <record> spec <spec>` | a beat whose `n`, `kind`, `source`, `source_bottom` or `seconds` is not the spec's; `<n>` is the spec's beat number at that place, and a missing source or `source_bottom` prints `null` |
 | `FAIL beats beat <n> frames <record> segment <decoded> spec <stepFrames>` | the `frames` of a beat are not `stepFrames` of its spec seconds, or are not the frames its segment `seg/beat-<n>.mp4` decodes to; `<n>` is the record's beat number |
 | `FAIL beats seg missing` | `seg/` is missing, a symlink or not a folder; no segment line follows (the rule of verify) |
 | `FAIL beats beat <n> segment missing` | the segment of beat `n` is missing, a symlink or not a plain file (the rule of verify) |
@@ -135,13 +137,15 @@ Rule 2 of `film:screens` (the PNG pairs) is not run here.
 ### spend
 
 The total of the spec's spend file (`readLedgerTotal` of `adapters/videogen.ts`, whole
-micro-USD) against `budget.cap_usd`, then the clip of each clip beat of the record.
+micro-USD) against `budget.cap_usd`, then each clip of the record: the `inputs.clip_sha256` of
+each clip beat, and of each two-shot beat its `clip_sha256` (the top clip) and its
+`clip_bottom_sha256` (the bottom clip).
 
 | Line | The fault |
 | --- | --- |
 | `PASS spend total usd=<x> cap usd=<cap>` | the total is at most the cap |
 | `FAIL spend total usd=<x> cap usd=<cap>` | the total is above the cap, by one micro-USD or more |
-| `FAIL spend clip <n> not-in-spend sha256=<first 12 hex>` | the `inputs.clip_sha256` of clip beat `n` is on no line of kind `outcome`, status `ok` and a service of the AI video group, in the spec's spend file or in an extra `--spend` file |
+| `FAIL spend clip <n> not-in-spend sha256=<first 12 hex>` | a clip of beat `n` (`inputs.clip_sha256` of a clip beat, or `clip_sha256` or `clip_bottom_sha256` of a two-shot beat) is on no line of kind `outcome`, status `ok` and a service of the AI video group, in the spec's spend file or in an extra `--spend` file; one line per clip that is not found |
 
 A hash found only on a line of status `failed`, only on a line of a service outside the AI video
 group (a still of `gemini-image`), or only on an attempt line is not in the spend. `film:cut`
@@ -161,8 +165,9 @@ After the parts come the report lines. They change no exit code.
   not a paid clip, and its lines count in `other usd`.
 - The **cost** of a paid clip is the sum of `cost_usd` over the lines of that `attempt_id`.
 - A paid clip **reached the film** when one of its lines has kind `outcome`, status `ok`, a
-  service of the AI video group and a `file_sha256` equal to the `beats[].inputs.clip_sha256` of
-  a clip beat of the record.
+  service of the AI video group and a `file_sha256` equal to one of the clips of the record:
+  the `beats[].inputs.clip_sha256` of a clip beat or of a two-shot beat, or the
+  `beats[].inputs.clip_bottom_sha256` of a two-shot beat.
 - `clips usd` is the sum of the paid clips' costs and `other usd` the total less that sum.
 - One `spend-item attempt=<attempt_id> usd=<x> reached=no` line per paid clip that did not reach
   the film; `not-reached usd` is their sum.
