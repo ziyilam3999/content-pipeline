@@ -441,7 +441,8 @@ export function checkFilmSpec(raw: unknown, tie: PlanTie = {}): string[] {
     else if (source !== undefined && kind === "card") f.push(`ref-missing ${source} beat ${at} is a card and takes no source`);
     else if (source !== undefined && (takesClip || takesScreen)) {
       const pool = takesScreen ? screens : clips;
-      if (!pool.has(source)) f.push(`ref-missing ${source}`);
+      // a two-shot beat is named with its field, as source_bottom is below
+      if (!pool.has(source)) f.push(kind === "two-shot" ? `ref-missing ${at} source ${source} is not a clips[] id` : `ref-missing ${source}`);
     }
     // a two-shot beat shows two clips: source on top and source_bottom below; the key sits on that kind alone
     const bottom = str(o.source_bottom);

@@ -612,6 +612,8 @@ const SPEC_ARMS: [string, (v: Any) => void, string][] = [
   ["[4] a two-shot beat whose source_bottom is the id of a screen", (v) => { v.beats[1].source_bottom = "home"; }, "ref-missing beat 2 source_bottom home is not a clips[] id"],
   ["[4] a two-shot beat whose source_bottom is a number", (v) => { v.beats[1].source_bottom = 5; }, "ref-missing beat 2 source_bottom 5"],
   ["[4] a two-shot beat with no source", (v) => { delete v.beats[1].source; }, "ref-missing beat 2 source is missing"],
+  ["[4] a two-shot beat whose source is an id clips[] does not hold", (v) => { v.beats[1].source = "no-such-clip"; }, "ref-missing beat 2 source no-such-clip is not a clips[] id"],
+  ["[4] a two-shot beat whose source is the id of a screen", (v) => { v.beats[1].source = "home"; }, "ref-missing beat 2 source home is not a clips[] id"],
   ["[4] a two-shot beat whose source_bottom equals its source", (v) => { v.beats[1].source_bottom = "clip-1"; }, "two-shot-bad 2 same"],
   ["[4] a clip beat with a source_bottom", (v) => { v.beats[1] = { n: 2, kind: "clip", source: "clip-1", source_bottom: "clip-2", seconds: 0.6 }; }, "two-shot-bad 2 kind"],
   ["[4] a beat of the kind two-shots", (v) => { v.beats[1] = { n: 2, kind: "two-shots", source: "clip-1", seconds: 0.6 }; }, 'spec-invalid beat 2 kind "two-shots" is not one of card|clip|screen|clip-inset|two-shot'],
@@ -757,6 +759,18 @@ const ROWS5: Row[] = [
       return { argv: buildArgv(w, w.out, file), out: w.out };
     },
     line: 'kind-not-built 2 is of the kind "clip-inset", which film:cut does not build',
+  },
+  {
+    name: "[5] a two-shot beat whose source_bottom is a clips[] id that is not lower-case letters, digits and dash",
+    code: "id-bad",
+    tool: "filmCut",
+    keepsOut: true,
+    state: () => {
+      // film:spec check asks that the id is in clips[]; its shape is a rule of film:cut, read before any clip file
+      const w = worldOf({ beats: twoShotBeats({ bottom: "Clip_2" }).slice(0, 2), screens: [], clips: ["Clip_2"] });
+      return { argv: buildArgv(w, w.out), out: w.out };
+    },
+    line: 'id-bad clips[] id "Clip_2" is not lower-case letters, digits and dash',
   },
 ];
 
@@ -925,8 +939,8 @@ describe("[3-6] the built tool", () => {
       const shown = TMP.reduce((s, d) => s.split(d).join("<tmp>"), line);
       table.push(`${r.code} | ${shown} | ${row.name}`);
     }
-    // the floor counts the rows that ran: 31 less the skipped ones
-    expect(table.length).toBeGreaterThanOrEqual(31 - skipped);
+    // the floor counts the rows that ran: 36 less the skipped ones
+    expect(table.length).toBeGreaterThanOrEqual(36 - skipped);
     // the lines go into the PR body: written to stdout, as jest shows the console of a passing file to nobody
     process.stdout.write(`\n[built tool] ${table.length} refusals through node, tsx and tools/: exit | line | case\n${table.map((l) => `[built tool] ${l}\n`).join("")}`);
   });
