@@ -463,6 +463,20 @@ const tmpClone = (edit: (rec: Any) => void): string => {
   editRecordOf(dir, edit);
   return dir;
 };
+/** A folder that does not exist, under the root of a world. */
+const noFolder = (root: string): string => path.join(root, "no-such-folder");
+/** A cut of the world X whose beats play paid clips alone (beat 2 plays P2), with the spec it was built from: no clip is on the edit way. Built once. */
+let PAID: { spec: string; out: string };
+const paidCut = (): { spec: string; out: string } => {
+  if (PAID === undefined) {
+    const spec = specLike(X, (v) => void (v.beats[1].source = "clip-p2"));
+    const out = outOf();
+    const r = runCut(["build", "--spec", spec, "--clips", X.w.clips, "--screens", X.w.screens, "--out", out, ...flags(X)]);
+    expect([r.code, r.err]).toEqual([0, ""]);
+    PAID = { spec, out };
+  }
+  return PAID;
+};
 
 // (2) no way round
 const ROWS2: Arm[] = [
@@ -473,6 +487,26 @@ const ROWS2: Arm[] = [
     name: "[2] --clip-edits naming a folder that does not exist refuses edit-record-bad on the fixture's own four beats, where no clip needs the edit way",
     run: () => {
       const argv = ["build", "--spec", PLAIN.spec, "--clips", PLAIN.clips, "--screens", PLAIN.screens, "--out", outOf(), "--spend", PLAIN.spendFile, "--clip-look", PLAIN.look, "--captions", PLAIN.captions, "--card-logo", PLAIN.logo, "--watermark", PLAIN.pill, "--clip-edits", path.join(PLAIN.root, "no-such-folder")];
+      return { argv, outDir: outDirOf(argv) };
+    },
+    code: "edit-record-bad",
+    detail: () => "is not a real folder",
+  },
+  {
+    name: "[2] no --spend, a spec with no clip beat and --clip-edits naming a folder that does not exist refuse edit-record-bad",
+    run: () => {
+      // the card and the screen of the fixture: the gate has no clip to show and no spend file to read
+      const spec = respec(PLAIN, { ...PLAIN.specValue, beats: [BASE_BEATS()[0], BASE_BEATS()[2]] });
+      const argv = ["build", "--spec", spec, "--clips", PLAIN.clips, "--screens", PLAIN.screens, "--out", outOf(), "--card-logo", PLAIN.logo, "--clip-edits", noFolder(PLAIN.root)];
+      return { argv, outDir: outDirOf(argv) };
+    },
+    code: "edit-record-bad",
+    detail: () => "is not a real folder",
+  },
+  {
+    name: "[2] recut --beats 1 (the card beat), no --spend and --clip-edits naming a folder that does not exist refuse edit-record-bad",
+    run: () => {
+      const argv = recutArgv(X, OUT, [1], X.w.spec, flags(X, { spend: false, edits: noFolder(X.w.root) }));
       return { argv, outDir: outDirOf(argv) };
     },
     code: "edit-record-bad",
@@ -574,7 +608,28 @@ const ROWS6: Arm[] = [
     code: "edit-chain",
     detail: () => `edit-chain clip clip-h sha256=${shaOf(CH, "clip-h")}: more than 3 edit records lie between the clip a beat plays and a paid clip`,
   },
+  {
+    // the record of F names the edited clip E, then P3, and the record of E is not JSON: the walk reads E's record where it meets E
+    name: "[6] a record that names an edited clip and, after it, a paid clip on no outcome line: the record of the edited clip, not JSON, refuses edit-record-bad before the paid clip is asked",
+    run: () => buildRun(CH, flags(CH, { edits: chainEdits([CH_E(), shaOf(CH, "clip-p3")]), spend: [spendLike(CH, noOutcome(shaOf(CH, "clip-p3")))] })),
+    code: "edit-record-bad",
+    detail: () => `${CH_E()}.clipedit.json: it is not JSON`,
+  },
+  {
+    // the paid clip comes first in the record, so it is asked first
+    name: "[6] the same with the paid clip named first in the record: the parents are asked in record order, so edit-parent names it before the record of the edited clip is read",
+    run: () => buildRun(CH, flags(CH, { edits: chainEdits([shaOf(CH, "clip-p3"), CH_E()]), spend: [spendLike(CH, noOutcome(shaOf(CH, "clip-p3")))] })),
+    code: "edit-parent",
+    detail: () => `edit-parent clip clip-f parent sha256=${shaOf(CH, "clip-p3")} not-in-spend`,
+  },
 ];
+
+/** An edit folder of the chain world where the record of F names `parents` and the record of E is not JSON. */
+const chainEdits = (parents: string[]): string =>
+  editsLike(CH, (rs) => {
+    editAt(rs, CH_F()).text = `${JSON.stringify(editRecord(CH_F(), parents, [{ kind: "trim", of: CH_E() }, { kind: "join", of: shaOf(CH, "clip-p3") }]), null, 2)}\n`;
+    editAt(rs, CH_E()).text = "{ not json";
+  });
 
 // (7) a two-shot beat, a recut and an edited record
 const ROWS7: Arm[] = [
@@ -604,6 +659,20 @@ const ROWS7: Arm[] = [
 
 const HOSTILE: Arm[] = [...ROWS2, ...ROWS3, ...ROWS4, ...ROWS5, ...ROWS6, ...ROWS7];
 
+// (8) the folder of --clip-edits in film:check, a refusal of an input
+const ROWS8: Arm[] = [
+  { name: "[8] film:check with --clip-edits naming a folder that does not exist refuses edit-record-bad, exit 2", run: () => ({ argv: checkArgv(X, OUT, { edits: noFolder(X.w.root) }) }), code: "edit-record-bad", detail: () => "is not a real folder" },
+  {
+    name: "[8] film:check with no clip of the cut on the edit way and --clip-edits naming a folder that does not exist refuses edit-record-bad",
+    run: () => {
+      const p = paidCut();
+      return { argv: checkArgv(X, p.out, { spec: p.spec, edits: noFolder(X.w.root) }) };
+    },
+    code: "edit-record-bad",
+    detail: () => "is not a real folder",
+  },
+];
+
 /** A refusal: exit 2, nothing on stdout, one stderr line with the code word first that holds the detail, and the out folder holds nothing. Returns the line. */
 function judge(arm: Arm, call: (argv: string[]) => CliResult): string {
   const run = arm.run();
@@ -625,12 +694,16 @@ function judge(arm: Arm, call: (argv: string[]) => CliResult): string {
   return text;
 }
 
-/** The built tool, as npm run film:cut runs it: node, tsx and the thin CLI; its real exit code, stdout and stderr. */
-function tool(argv: string[]): CliResult {
-  const r = spawnSync(process.execPath, ["node_modules/tsx/dist/cli.mjs", "tools/filmCut.ts", ...argv], { cwd: REPO, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+/** A built tool, as npm run starts it: node, tsx and the thin CLI; its real exit code, stdout and stderr. */
+function built(cli: "tools/filmCut.ts" | "tools/filmCheck.ts", argv: string[]): CliResult {
+  const r = spawnSync(process.execPath, ["node_modules/tsx/dist/cli.mjs", cli, ...argv], { cwd: REPO, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
   if (r.error) throw r.error;
   return { code: r.status === null ? -1 : r.status, out: r.stdout, err: r.stderr };
 }
+/** The built film:cut. */
+const tool = (argv: string[]): CliResult => built("tools/filmCut.ts", argv);
+/** The built film:check. */
+const checkTool = (argv: string[]): CliResult => built("tools/filmCheck.ts", argv);
 
 const REPORT_3 = (): string => `spend-report clips paid=3 reached=3 not-reached=0 not-reached usd=0 clips usd=0.45 other usd=0`;
 
@@ -905,18 +978,27 @@ describe("[7] two edits of one parent, a two-shot beat and a recut", () => {
 // ── the built tool ────────────────────────────────────────────────────────────────────────
 
 describe("the built tool", () => {
+  // the temp folder of the machine is a placeholder in the tables: the lines go into the PR body
+  const shown = (table: string[]): string[] => {
+    const TMP = [os.tmpdir(), fs.realpathSync(os.tmpdir())].sort((a, b) => b.length - a.length);
+    return table.map((l) => TMP.reduce((s, d) => s.split(d).join("<tmp>"), l));
+  };
+
   ffTest("the built tool, node with tsx and tools/filmCut.ts, prints the line and the exit code of each refusal of criteria 2 to 7", () => {
     const table: string[] = [];
     for (const arm of HOSTILE) {
       if (arm.posix === true && process.platform === "win32") continue;
-      const line = judge(arm, tool);
-      table.push(`2 | ${line} | ${arm.name}`);
+      table.push(`2 | ${judge(arm, tool)} | ${arm.name}`);
     }
-    // the temp folder of the machine is a placeholder in the table: the lines go into the PR body
-    const TMP = [os.tmpdir(), fs.realpathSync(os.tmpdir())].sort((a, b) => b.length - a.length);
-    const shown = table.map((l) => TMP.reduce((s, d) => s.split(d).join("<tmp>"), l));
     // written to stdout itself: jest shows the console of a passing file to nobody
-    process.stdout.write(`\n[built tool] ${shown.length} refusals through node, tsx and tools/filmCut.ts: exit | line | case\n${shown.map((l) => `[built tool] ${l}\n`).join("")}`);
+    const lines = shown(table);
+    process.stdout.write(`\n[built tool] ${lines.length} refusals through node, tsx and tools/filmCut.ts: exit | line | case\n${lines.map((l) => `[built tool] ${l}\n`).join("")}`);
+  });
+
+  ffTest("the built film:check, node with tsx and tools/filmCheck.ts, prints the line and the exit code of each refusal of the folder of --clip-edits", () => {
+    const table = ROWS8.map((arm) => `2 | ${judge(arm, checkTool)} | ${arm.name}`);
+    const lines = shown(table);
+    process.stdout.write(`\n[built film:check] ${lines.length} refusals through node, tsx and tools/filmCheck.ts: exit | line | case\n${lines.map((l) => `[built film:check] ${l}\n`).join("")}`);
   });
 });
 
@@ -927,6 +1009,20 @@ describe("[8] film:check", () => {
   const editLines = (lines: string[]): string[] => lines.filter((l) => l.includes("reached=edit"));
   /** The FAIL spend lines of a run. */
   const spendFails = (r: CliResult): string[] => outLines(r).filter((l) => l.startsWith("FAIL spend"));
+
+  // a given --clip-edits names a real folder, whether or not a clip of the cut is on the edit way
+  rows(ROWS8, (arm) => judge(arm, runCheck));
+
+  ffTest("[8] film:check of a cut with no clip on the edit way passes with a real --clip-edits folder", () => {
+    const p = paidCut();
+    // beat 2 plays P2: the cut holds no clip_parents
+    expect(JSON.stringify(readRecord(p.out))).not.toContain("clip_parents");
+    const r = runCheck(checkArgv(X, p.out, { spec: p.spec }));
+    expect([r.code, r.err]).toEqual([0, ""]);
+    const lines = outLines(r);
+    expect(lines[lines.length - 1]).toBe("PASS film-check");
+    expect(lines.filter((l) => l.startsWith("FAIL "))).toEqual([]);
+  });
 
   ffTest("[8] the criterion 1 cut passes: the part lines, no FAIL spend clip line, paid=3 reached=3 not-reached=0, two reached=edit lines (P1, P2), none for P3, and PASS film-check last", () => {
     const r = runCheck(checkArgv(X, OUT));
@@ -1117,14 +1213,17 @@ describe("[10] the docs and the usual checks", () => {
     expect(["--clip-edits", "clip-free-edit/1", "clip_parents", "clip_bottom_parents", "edit-record-bad", "edit-step-not-free", "edit-parent", "edit-chain"].filter((word) => !doc.includes(word))).toEqual([]);
     expect(doc).toContain("npm run film:cut -- build --spec <file> --clips <dir> --screens <dir> --out <dir> [--spend <file>]... [--clip-look <dir>] [--captions <dir>] [--card-logo <png>] [--watermark <png>] [--clip-edits <dir>]");
     expect(doc).toContain("npm run film:cut -- recut --spec <file> --from <cut dir> --beats <n,n,..> --out <new dir> [--spend <file>]... [--clip-look <dir>] [--captions <dir>] [--card-logo <png>] [--watermark <png>] [--clip-edits <dir>]");
-    // the known limits of the edit record, in plain words
-    for (const sentence of ["does not prove that the clip came from the parents it names", "At most 3 edit records", "--waive <line id> --reason <text>", "reached=edit"]) expect(doc).toContain(sentence);
+    // the known limits of the edit record, in plain words; the walk goes record by record; the folder is read when the option is given
+    for (const sentence of ["does not prove that the clip came from the parents it names", "At most 3 edit records", "--waive <line id> --reason <text>", "reached=edit", "The walk goes record by record", "A parent that is itself an edited clip is walked the same way", "The folder of `--clip-edits` is read when the option is"]) expect(doc).toContain(sentence);
   });
 
   test("[10] docs/film-check.md names the option, the parent rule, edit-parents-differ and reached=edit", () => {
     const doc = read("docs/film-check.md");
     expect(["--clip-edits", "edit-parents-differ", "reached=edit", "FAIL spend clip <n> edit-record-bad"].filter((word) => !doc.includes(word))).toEqual([]);
     expect(doc).toContain("npm run film:check -- --spec <file> --film <mp4> --cut <dir> [--spend <file>]...");
+    // the folder of --clip-edits is an input: a folder that is not real refuses
+    expect(doc).toContain("| `edit-record-bad` | a `--clip-edits` that is missing, a file or a symlink");
+    expect(doc).toContain("else `edit-record-bad`");
   });
 
   test("[10] the header of tools/filmCut.ts and of tools/filmCheck.ts each name --clip-edits once", () => {

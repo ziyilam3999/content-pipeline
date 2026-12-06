@@ -15,7 +15,8 @@ the check reads both.
 - `--spend <file>`: an extra JSON-lines file of the spend record. It may be given more than once
   (older lines move to archive files). The spec names its own spend file, `budget.ledger`.
 - `--clip-edits <dir>`: the folder of the edit records (`clip-free-edit/1`, `docs/film-cut.md`)
-  the build of the cut read, when a clip of the cut is a free edit of paid clips.
+  the build of the cut read, when a clip of the cut is a free edit of paid clips. When given, it
+  has to be a real folder (`edit-record-bad`), whether or not a clip of the cut is on the edit way.
 
 The command reads files and runs the local ffmpeg and the bundled ffprobe. It makes no paid call
 and no network request, it reads no key, and it writes no file. Output is held until the run
@@ -44,6 +45,8 @@ The first fault refuses: exit 2, nothing on stdout, one stderr line with its cod
    `attempt_id` string (`spend-line-bad`: the paid tools write one, and the report groups by it).
    Then each extra `--spend` file: a symlink or not a plain file, or a file `readSpend` of
    `video/clipEdit.ts` cannot read (`spend-unreadable`). An empty extra file reads as no lines.
+   Last, the folder of `--clip-edits`, when it is given: a real folder, else `edit-record-bad`
+   (missing, a file or a symlink), whether or not a clip of the cut is on the edit way.
 5. The system ffmpeg (`ffmpeg-missing`).
 6. The film (`film-bad`): missing, a folder, a symlink (a film is not read through a symlink),
    of 0 bytes, with no video stream, or whose first video stream does not decode in full: the
@@ -216,6 +219,7 @@ Each is the first word of a stderr line, and the run exits 2.
 | `ledger-empty` | the spend file holds no non-blank line |
 | `spend-line-bad` | a line of a service of the AI video group in the spec's spend file holds no `attempt_id` string |
 | `spend-unreadable` | an extra `--spend` file that is absent, a symlink, not a plain file, has no final newline, or holds a line that is not a JSON object |
+| `edit-record-bad` | a `--clip-edits` that is missing, a file or a symlink |
 | `ffmpeg-missing` | no system ffmpeg on the machine |
 | `film-bad` | a `--film` that is missing, a folder, a symlink, of 0 bytes, with no video stream, or whose first video stream does not decode in full |
 

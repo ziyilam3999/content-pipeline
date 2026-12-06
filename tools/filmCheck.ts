@@ -16,7 +16,8 @@
  *   --spend <file> — a JSON-lines file of the spend record; it may be given more than once
  *                    (older lines move to archive files: a reused clip is found there)
  *   --clip-edits <dir> — the folder of the edit records (clip-free-edit/1) the build of the cut
- *                        read, for the clips that are free edits of paid clips
+ *                        read, for the clips that are free edits of paid clips; when given, it has
+ *                        to be a real folder
  */
 import { runFilmCheck } from "../video/filmCheck";
 

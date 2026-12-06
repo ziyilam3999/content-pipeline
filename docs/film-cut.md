@@ -183,7 +183,9 @@ and its beat holds no parent list, whatever lies in `--clip-edits`.
 - `by`: who made the edit, a non-empty string, as the look record has `by`.
 
 A record is read on content, and only when a clip needs it: a broken record of a clip no beat
-plays and no chain reaches is not read.
+plays and no chain reaches is not read. The folder of `--clip-edits` is read when the option is
+given, whether or not a clip needs the edit way: a folder that is missing, a file or a symlink
+refuses `edit-record-bad`.
 
 **The parent rule.** Each parent passes the paid clip gate on its own sha256 as the clip of a
 clip beat does: an ok outcome line of a service of the AI video group in a `--spend` file, then a
@@ -201,9 +203,17 @@ record that reaches a clip already read on its path.
 The edit way holds for the top or the bottom clip of a two-shot beat as well, as the gate is one
 rule per clip.
 
-**The order of the code words for one clip:** `edit-record-bad`, `edit-step-not-free`,
-`edit-chain`, then `edit-parent` for each parent in record order, then the clip's own
-`clip-look-stale` or `clip-not-looked`.
+**The order of the code words for one clip.** The walk goes record by record:
+
+1. The record of the clip: `edit-record-bad`, then `edit-step-not-free`.
+2. Its parents, in record order. A parent that is itself an edited clip is walked the same way
+   before the next parent (its record, then its parents). A parent already on the path refuses
+   `edit-chain` where the walk meets it, and so does a fourth record on the path. A paid parent
+   shows its spend line, then its look (`edit-parent`).
+3. The clip's own `clip-look-stale` or `clip-not-looked`.
+
+So in a chain `edit-parent` for an earlier parent comes before the fault of a later parent's
+record.
 
 **The clips[] entry of an edited clip.** An edited clip is a clips[] entry of the spec the way a
 reused clip is: it names the cars, the people and the place of its parents, since the lines of
@@ -312,6 +322,8 @@ the last check passes (and `.film-cut.part/` is removed on a fault).
    `spend-unreadable`, `not-in-spend`, `spend-not-video`, `clip-not-looked`, `clip-look-stale`;
    then the edit way for a clip on no ok outcome line: `edit-record-bad`, `edit-step-not-free`,
    `edit-chain`, `edit-parent`, and the clip's own `clip-look-stale` or `clip-not-looked`.
+   A given `--clip-edits` is read first, before the spend files and whether or not the spec holds
+   a clip beat: a folder that is not real refuses `edit-record-bad` there.
 8. ffmpeg and the probes: `ffmpeg-missing`, `clip-bad`, `clip-short`, `screen-shape`,
    `screen-long`, `screen-short`.
 9. The encode into `.film-cut.part/`, the read of the segments, the join, the frame compare, and

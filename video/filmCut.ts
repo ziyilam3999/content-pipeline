@@ -395,8 +395,8 @@ const PARENT_SPEND_TEXT: Record<"not-in-spend" | "spend-not-video", string> = {
 
 export const editFileName = (sha256: string): string => `${sha256}${EDIT_SUFFIX}`;
 
-/** The folder of the edit records has to be a real folder (not a symlink). */
-function checkEditFolder(dir: string): void {
+/** The folder of the edit records has to be a real folder (not a symlink); exported for the film check, which reads it as an input. */
+export function checkEditFolder(dir: string): void {
   let ok = false;
   try {
     const st = fs.lstatSync(dir);
@@ -541,7 +541,8 @@ function parentLookRefusal(sha256: string, v: ClipLookVerdict): { code: string; 
  * clip with a record of its own; a parent with one of a service outside the AI video group
  * refuses. At most EDIT_CHAIN_MAX edit records lie on the path, and a record that reaches a clip
  * already read refuses. Each parent in record order shows its spend line, then (when `look` is
- * given) its clip look. The look of the clip the beat plays is not asked here.
+ * given) its clip look. The walk is record by record: an edited parent's record is read before
+ * the next parent is asked. The look of the clip the beat plays is not asked here.
  */
 export function clipOrigin(a: OriginAsk): ClipOrigin {
   const { id, sha256 } = a;
@@ -626,6 +627,8 @@ export function clipOrigin(a: OriginAsk): ClipOrigin {
 function paidClipGate(plans: readonly BeatPlan[], spend: readonly string[] | undefined, lookDir: string | undefined, edits?: string): void {
   // the bottom clip of a two-shot beat is the second of its two
   const clips = plans.flatMap((p) => paidClipsOf(p).map(([id, sha256], k) => ({ p, id, sha256, bottom: p.kind === "two-shot" && k === 1 })));
+  // a given --clip-edits names a real folder, whether or not a clip needs the edit way: read before the spend files
+  if (edits !== undefined) checkEditFolder(edits);
   if (spend === undefined || spend.length === 0) {
     if (clips.length > 0) throw new Refusal("spend-missing", "the spec holds a clip or a two-shot beat and --spend names no file");
     return;
@@ -633,8 +636,6 @@ function paidClipGate(plans: readonly BeatPlan[], spend: readonly string[] | und
   const read = readSpend([...spend]);
   if ("unreadable" in read) throw new Refusal("spend-unreadable", read.unreadable);
   const lines: SpendLine[] = read.lines;
-  // the option, when given, names a real folder, whether or not a clip needs the edit way
-  if (edits !== undefined) checkEditFolder(edits);
   /** The state of a sha256 among the spend lines. */
   const stateOf = (sha256: string): SpendState => {
     const ok = lines.filter((l) => l.file_sha256 === sha256 && l.kind === "outcome" && l.status === "ok");

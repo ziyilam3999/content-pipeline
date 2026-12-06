@@ -26,7 +26,7 @@ import { Refusal, SERVICE_CAP_GROUPS, readLedgerTotal, usdToMicro } from "../ada
 import * as contactSheet from "./contactSheet";
 import { readSpend } from "./clipEdit";
 import { resolveProbeTool } from "./clipIntake";
-import { readCutRecord, verifyCut, clipOrigin, type BeatKind, type CutRecord, type SpendState } from "./filmCut";
+import { checkEditFolder, readCutRecord, verifyCut, clipOrigin, type BeatKind, type CutRecord, type SpendState } from "./filmCut";
 import { STRIP_H, flickerFaults, stepFrames } from "./filmScreens";
 import { checkFilmSpec } from "./filmSpec";
 
@@ -456,6 +456,8 @@ export function checkFilm(a: FilmCheckArgs): string[] {
   const spec = loadSpec(a.spec);
   const rec = loadCut(a.cut);
   const spend = loadSpend(spec, a.spend ?? []);
+  // a given --clip-edits names a real folder, whether or not a clip of the cut needs the edit way
+  if (a.clipEdits !== undefined) checkEditFolder(a.clipEdits);
   const ffmpeg = systemFfmpeg();
   const film = readFilm(ffmpeg, a.film);
   const specSha = contactSheet.sha256File(a.spec);
