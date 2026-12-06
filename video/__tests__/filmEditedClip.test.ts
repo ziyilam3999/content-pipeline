@@ -8,6 +8,7 @@
  * record and its look, spend lines, and a film spec that holds them. The film is 320 x 568 at
  * 10 fps. The cases that encode or decode are skipped, with the reason in the name, on win32
  * and where the system ffmpeg is missing off linux; on linux without it they fail instead. The
+ * record of mode 000 is skipped on win32 and under a root user, who reads it. The
  * refusals of criteria 2 to 7 run in-process and once more through the built tool (node, tsx
  * and tools/filmCut.ts); that case prints each line and exit code for the PR body. No paid
  * call. No file of a real film is read.
@@ -62,14 +63,17 @@ function posixTest(name: string, fn: () => void): void {
   else test(name, fn);
 }
 
-/** Rows of refusals, each in-process; the symlink row is skipped on win32. */
-function rows<T extends { name: string; posix?: boolean }>(list: readonly T[], fn: (row: T) => void): void {
+/** Why a file of mode 000 can still be read on this machine: win32, or a root user, who reads it. Null when it cannot. */
+const mode000Skip = (): string | null => (process.platform === "win32" ? "win32" : process.getuid?.() === 0 ? "root" : null);
+
+/** Rows of refusals, each in-process: the symlink row is skipped on win32, and a row that names a reason is skipped with it. */
+function rows<T extends { name: string; posix?: boolean; cannot?: () => string | null }>(list: readonly T[], fn: (row: T) => void): void {
   for (const row of list) {
     const go = (): void => {
       fn(row);
     };
-    if (SKIP !== null) test.skip(`${row.name} (${SKIP})`, go);
-    else if (row.posix === true && process.platform === "win32") test.skip(`${row.name} (win32)`, go);
+    const why = SKIP ?? (row.posix === true && process.platform === "win32" ? "win32" : (row.cannot?.() ?? null));
+    if (why !== null) test.skip(`${row.name} (${why})`, go);
     else test(row.name, go);
   }
 }
@@ -374,6 +378,8 @@ interface Arm {
   detail: () => string | RegExp;
   /** The arm needs a symlink. */
   posix?: boolean;
+  /** Why the arm cannot run on this machine, when it cannot; null when it can. */
+  cannot?: () => string | null;
 }
 
 /** A build of a world into a fresh out folder. */
@@ -484,6 +490,18 @@ const ROWS2: Arm[] = [
   { name: "[2] E with --clip-edits naming a folder that holds no record of E refuses not-in-spend", run: () => buildRun(X, flags(X, { edits: tmp("no-record") })), code: "not-in-spend", detail: () => "--clip-edits holds no edit record of it" },
   { name: "[2] --clip-edits naming a folder that does not exist refuses edit-record-bad", run: () => buildRun(X, flags(X, { edits: path.join(X.w.root, "no-such-folder") })), code: "edit-record-bad", detail: () => "is not a real folder" },
   {
+    // a link to the real folder of the world, which holds the record of E: a build read through it would pass
+    name: "[2] --clip-edits naming a symlink to the real folder of edit records refuses edit-record-bad",
+    posix: true,
+    run: () => {
+      const link = path.join(tmp("link"), "edits");
+      fs.symlinkSync(X.edits, link);
+      return buildRun(X, flags(X, { edits: link }));
+    },
+    code: "edit-record-bad",
+    detail: () => "is not a real folder",
+  },
+  {
     name: "[2] --clip-edits naming a folder that does not exist refuses edit-record-bad on the fixture's own four beats, where no clip needs the edit way",
     run: () => {
       const argv = ["build", "--spec", PLAIN.spec, "--clips", PLAIN.clips, "--screens", PLAIN.screens, "--out", outOf(), "--spend", PLAIN.spendFile, "--clip-look", PLAIN.look, "--captions", PLAIN.captions, "--card-logo", PLAIN.logo, "--watermark", PLAIN.pill, "--clip-edits", path.join(PLAIN.root, "no-such-folder")];
@@ -569,6 +587,21 @@ const ROWS4: Arm[] = [
     },
     code: "edit-record-bad",
     detail: () => "it is not a plain file",
+  },
+  {
+    // lstat reads a file of mode 000 as a plain file, so the record is found; the read that follows fails
+    name: "[4] an edit record of mode 000, which cannot be read, refuses edit-record-bad with a fault of its own",
+    cannot: mode000Skip,
+    run: () => {
+      const dir = editsLike(X, (rs) => dropEdit(rs, E()));
+      const file = path.join(dir, `${E()}.clipedit.json`);
+      fs.copyFileSync(path.join(X.edits, `${E()}.clipedit.json`), file);
+      fs.chmodSync(file, 0o000);
+      const argv = buildArgv(X, X.w.spec, flags(X, { edits: dir }));
+      return { argv, outDir: outDirOf(argv), after: () => fs.chmodSync(file, 0o644) };
+    },
+    code: "edit-record-bad",
+    detail: () => `${E()}.clipedit.json: it cannot be read`,
   },
 ];
 
@@ -948,6 +981,20 @@ describe("[7] two edits of one parent, a two-shot beat and a recut", () => {
     expect(outLines(c)).toContain(REPORT_3());
   });
 
+  ffTest("[7c] recut --beats 4 of the two-shot cut, beat 2 not named: the new record holds beat 2 as the old one, clip_bottom_parents in place and no clip_parents, verify prints FRAMES-IDENTICAL, and film:check of the recut exits 0 with three paid clips reached", () => {
+    const argv = recutArgv(TS, TWO_SHOT_OUT, [4]);
+    const r = runCut(argv);
+    expect([r.code, r.err]).toEqual([0, ""]);
+    const rec = readRecord(outDirOf(argv));
+    expect(rec.beats[1]).toEqual(readRecord(TWO_SHOT_OUT).beats[1]);
+    expect(rec.beats[1].clip_bottom_parents).toEqual(ascending(shaOf(TS, "clip-p1"), shaOf(TS, "clip-p2")));
+    expect("clip_parents" in rec.beats[1]).toBe(false);
+    expect(verify(outDirOf(argv))).toEqual({ code: 0, out: "FRAMES-IDENTICAL frames=20\n", err: "" });
+    const c = runCheck(checkArgv(TS, outDirOf(argv)));
+    expect([c.code, c.err]).toEqual([0, ""]);
+    expect(outLines(c)).toContain("spend-report clips paid=3 reached=3 not-reached=0 not-reached usd=0 clips usd=0.45 other usd=0");
+  });
+
   ffTest("[7c] the new edit with its record, parents and look in place and beat 2 named: recut --beats 2 exits 0, the beat lists the parent of the new edit, and verify prints FRAMES-IDENTICAL", () => {
     const file = path.join(X.w.clips, "clip-e.mp4");
     const before = fs.readFileSync(file);
@@ -987,7 +1034,9 @@ describe("the built tool", () => {
   ffTest("the built tool, node with tsx and tools/filmCut.ts, prints the line and the exit code of each refusal of criteria 2 to 7", () => {
     const table: string[] = [];
     for (const arm of HOSTILE) {
+      // the arms that cannot run on this machine are left out, as the in-process rows are
       if (arm.posix === true && process.platform === "win32") continue;
+      if (arm.cannot !== undefined && arm.cannot() !== null) continue;
       table.push(`2 | ${judge(arm, tool)} | ${arm.name}`);
     }
     // written to stdout itself: jest shows the console of a passing file to nobody
@@ -1149,6 +1198,16 @@ describe("[8] film:check", () => {
     expect(spendFails(r)).toEqual([expect.stringMatching(/^FAIL spend clip 2 edit-record-bad [0-9a-f]{64}\.clipedit\.json: it is not JSON$/)]);
     expect(outLines(r)).not.toContain("PASS film-check");
   });
+
+  ffTest("[8] a refused edit way: clip_parents removed from beat 2 and a step of the record of E that holds cost_usd 0 fails the clip with edit-step-not-free, and the paid parents the records name still count, with no edit-parents-differ line", () => {
+    // the lists of the cut record are not compared on a refused way: P1 and P2 count whatever beat 2 holds
+    const r = onEdited((rec) => void delete rec.beats[1].clip_parents, { edits: changeEdit(X, E(), (e) => void (e.steps[0].cost_usd = 0)) });
+    expect([r.code, r.err]).toEqual([1, ""]);
+    expect(spendFails(r)).toEqual([`FAIL spend clip 2 edit-step-not-free clip clip-e sha256=${E()} step 1 holds the key cost_usd, which speaks of a paid call`]);
+    expect(outLines(r)).not.toContain("PASS film-check");
+    expect(outLines(r)).toContain(REPORT_3());
+    expect(editLines(outLines(r))).toEqual([`spend-item attempt=${A1()} reached=edit`, `spend-item attempt=${A2()} reached=edit`]);
+  });
 });
 
 // ── [9] free and read-only ────────────────────────────────────────────────────────────────
@@ -1214,7 +1273,7 @@ describe("[10] the docs and the usual checks", () => {
     expect(doc).toContain("npm run film:cut -- build --spec <file> --clips <dir> --screens <dir> --out <dir> [--spend <file>]... [--clip-look <dir>] [--captions <dir>] [--card-logo <png>] [--watermark <png>] [--clip-edits <dir>]");
     expect(doc).toContain("npm run film:cut -- recut --spec <file> --from <cut dir> --beats <n,n,..> --out <new dir> [--spend <file>]... [--clip-look <dir>] [--captions <dir>] [--card-logo <png>] [--watermark <png>] [--clip-edits <dir>]");
     // the known limits of the edit record, in plain words; the walk goes record by record; the folder is read when the option is given
-    for (const sentence of ["does not prove that the clip came from the parents it names", "At most 3 edit records", "--waive <line id> --reason <text>", "reached=edit", "The walk goes record by record", "A parent that is itself an edited clip is walked the same way", "The folder of `--clip-edits` is read when the option is"]) expect(doc).toContain(sentence);
+    for (const sentence of ["does not prove that the clip came from the parents it names", "At most 3 edit records", "--waive <line id> --reason <text>", "reached=edit", "The walk goes record by record", "A parent that is itself an edited clip is walked the same way", "The folder of `--clip-edits` is read when the option is", "that cannot be read, that is not JSON"]) expect(doc).toContain(sentence);
   });
 
   test("[10] docs/film-check.md names the option, the parent rule, edit-parents-differ and reached=edit", () => {
@@ -1224,6 +1283,8 @@ describe("[10] the docs and the usual checks", () => {
     // the folder of --clip-edits is an input: a folder that is not real refuses
     expect(doc).toContain("| `edit-record-bad` | a `--clip-edits` that is missing, a file or a symlink");
     expect(doc).toContain("else `edit-record-bad`");
+    // the report counts the parents of a refused edit way whatever the cut record holds, as the code does
+    for (const sentence of ["the lists are not compared", "count whatever the cut record holds"]) expect(doc).toContain(sentence);
   });
 
   test("[10] the header of tools/filmCut.ts and of tools/filmCheck.ts each name --clip-edits once", () => {

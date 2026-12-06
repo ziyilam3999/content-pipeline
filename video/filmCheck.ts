@@ -634,7 +634,11 @@ export function checkFilm(a: FilmCheckArgs): string[] {
     if (ok.length === 0) return "not-in-spend";
     return ok.some((l) => isVideoService(l.service)) ? "ok" : "spend-not-video";
   };
-  /** The paid parents of the edited clips of the cut, as the edit records give them; a clip whose lists differ from its records adds none. */
+  /**
+   * The paid parents the edit records name, for the report. A clip whose edit way passes adds
+   * its parents when its lists in the cut record equal the ones its records give. A clip whose
+   * edit way refuses adds the paid parents its records name, whatever the cut record holds.
+   */
   const editHashes: string[] = [];
   lines.push(
     ...part("spend", `spend ${totalLine}`, () => {
@@ -654,7 +658,7 @@ export function checkFilm(a: FilmCheckArgs): string[] {
         if (origin.state === "refused") {
           // film:check folds the spend faults into not-in-spend, with the hash of the clip or of the parent at fault
           f.push(origin.code === "not-in-spend" ? `clip ${n} not-in-spend sha256=${origin.at.slice(0, 12)}` : `${at} ${origin.code} ${origin.detail}`);
-          // the paid parents the records name still reached the film by the edit: the report counts them
+          // the lists of the cut record are not compared on a refused way: the paid parents the records name count for the report
           editHashes.push(...origin.parents);
           continue;
         }

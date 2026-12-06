@@ -165,7 +165,8 @@ check reads the record again as the build did and asks the ok clip outcome line 
 parent, along the chain of records to the paid clips. It reads no clip look: that paper was asked
 by `film:cut` at the build. The check holds the lists of the cut record (`clip_parents`,
 `clip_bottom_parents`) to the lists the edit records give, and fails with `edit-parents-differ`
-when they are not the same.
+when they are not the same. That compare runs when the edit way of the clip passes; when the way
+refuses, its FAIL line stands and the lists are not compared.
 
 ## The spend report
 
@@ -185,15 +186,22 @@ After the parts come the report lines. They change no exit code.
   the `beats[].inputs.clip_sha256` of a clip beat or of a two-shot beat, or the
   `beats[].inputs.clip_bottom_sha256` of a two-shot beat.
 - A paid clip no beat plays **reached the film by an edit record** when one of its clip outcome
-  lines holds the sha256 of a paid parent in the lists of the record (`clip_parents`,
-  `clip_bottom_parents`) and those lists are the ones the edit records give. It counts in
-  `reached` and prints one `spend-item attempt=<attempt_id> reached=edit` line, so the reader of
-  the plan's money measure sees which clips reached the film by an edit record and not by their
-  own frames. A paid parent found on an extra `--spend` file only prints
+  lines holds the sha256 of a paid parent that the edit records name for an edited clip of the
+  cut. Which parents count depends on how the edit way of that clip ends:
+  - When it passes, the parents count when the lists of the cut record (`clip_parents`,
+    `clip_bottom_parents`) are the ones the edit records give; when they differ, the clip fails
+    with `edit-parents-differ` and its parents add none.
+  - When it refuses (`edit-record-bad`, `edit-step-not-free`, `edit-chain`), the paid parents its
+    records name count whatever the cut record holds: their `reached=edit` lines stand next to
+    the FAIL line of the clip, and no `edit-parents-differ` line is printed.
+  - A parent that is on no ok clip outcome line is not reached, and the other paid parents the
+    records name still count.
+
+  It counts in `reached` and prints one `spend-item attempt=<attempt_id> reached=edit` line, so
+  the reader of the plan's money measure sees which clips reached the film by an edit record and
+  not by their own frames. A paid parent found on an extra `--spend` file only prints
   `spend-item sha256=<12 hex> reused=yes` and adds nothing to the totals, as a reused clip of a
-  beat does. The shape of the `spend-report` line does not change. When the edit way of a clip
-  fails on a parent that is on no ok clip outcome line, that parent is not reached and the other
-  paid parents the records name still count.
+  beat does. The shape of the `spend-report` line does not change.
 - `clips usd` is the sum of the paid clips' costs and `other usd` the total less that sum.
 - One `spend-item attempt=<attempt_id> usd=<x> reached=no` line per paid clip that did not reach
   the film; `not-reached usd` is their sum.

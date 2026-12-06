@@ -18,9 +18,10 @@
  * holds no attempt id), and a passing clip look record for that sha256.
  *
  * A clip that is a free edit of paid clips sits on no spend line. It goes in by an edit record
- * (clip-free-edit/1) in --clip-edits: the record names the paid clips it came from, each of them
- * shows the two papers, and the edited clip shows a clip look of its own sha256. The record is a
- * statement by the person it names: the steps are not replayed and no frame is compared.
+ * (clip-free-edit/1) in --clip-edits: the record names the clips it was made from, a paid clip at
+ * the end of the chain of records shows the two papers, and the edited clip shows a clip look of
+ * its own sha256. The record is a statement by the person it names: the steps are not replayed and
+ * no frame is compared.
  *
  * A two-shot beat (for video 3) shows two clips at once, top over bottom: each clip is treated
  * as a clip beat treats its clip, into a window of the film width and half the film height, and
@@ -437,9 +438,16 @@ function readEditRecord(file: string, sha256: string): EditRecord {
     plain = false;
   }
   if (!plain) throw bad("it is not a plain file (a symlink, a folder or it went away)");
+  // a read failure and a parse failure are told apart: a file that cannot be read is not a JSON fault
+  let text: string;
+  try {
+    text = fs.readFileSync(file, "utf8");
+  } catch {
+    throw bad("it cannot be read");
+  }
   let raw: unknown;
   try {
-    raw = JSON.parse(fs.readFileSync(file, "utf8"));
+    raw = JSON.parse(text);
   } catch {
     throw bad("it is not JSON");
   }
