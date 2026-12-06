@@ -17,6 +17,11 @@
  * service of the AI video group, with the sha256 of the clip file (by file hash, as film-spec/1
  * holds no attempt id), and a passing clip look record for that sha256.
  *
+ * A clip that is a free edit of paid clips sits on no spend line. It goes in by an edit record
+ * (clip-free-edit/1) in --clip-edits: the record names the paid clips it came from, each of them
+ * shows the two papers, and the edited clip shows a clip look of its own sha256. The record is a
+ * statement by the person it names: the steps are not replayed and no frame is compared.
+ *
  * A two-shot beat (for video 3) shows two clips at once, top over bottom: each clip is treated
  * as a clip beat treats its clip, into a window of the film width and half the film height, and
  * the two windows are stacked. Each rule of a clip beat holds for both clips. No line and no
@@ -35,7 +40,7 @@ import { Refusal, SERVICE_CAP_GROUPS } from "../adapters/videogen";
 import * as contactSheet from "./contactSheet";
 import { pathInsideRepo, resolveProbeTool, type ProbeTool } from "./clipIntake";
 import { readSpend, type SpendLine } from "./clipEdit";
-import { checkClipLook, clipLookRefusal } from "./clipLook";
+import { CLIP_CHECKLIST_VERSION, checkClipLook, clipLookRefusal, type ClipLookVerdict } from "./clipLook";
 import { FPS_MAX, SCREENS_ENCODE, WATERMARK_MARGIN_X, WATERMARK_Y, stepFrames } from "./filmScreens";
 import { SLUG_RE, checkFilmSpec } from "./filmSpec";
 import { decodePng } from "./pngProbe";
@@ -127,6 +132,10 @@ export interface BeatPlan extends BeatShape {
   files: { clip?: string; clipBottom?: string; screen?: string; caption?: string; logo?: string; pill?: string };
   /** The sha256 of each input file that applies, in the order of INPUT_KEYS. */
   inputs: Record<string, string>;
+  /** The paid clips the top clip is a free edit of; a beat whose clip is one holds it and no other beat does. */
+  parents?: string[];
+  /** The paid clips the bottom clip of a two-shot beat is a free edit of. */
+  parentsBottom?: string[];
   segment: string;
 }
 
@@ -365,16 +374,258 @@ const paidClipsOf = (p: BeatPlan): [string, string][] =>
       ? [[p.source as string, p.inputs.clip_sha256]]
       : [];
 
+// ── the edit records (clip-free-edit/1) ─────────────────────────────────────────────────
+
+export const EDIT_SCHEMA = "clip-free-edit/1";
+const EDIT_SUFFIX = ".clipedit.json";
+/** The kinds of step a free edit is made of. */
+const EDIT_STEP_KINDS = ["reverse", "trim", "join", "speed", "scale", "fps", "pad", "hold"] as const;
+const EDIT_KEYS = ["schema", "clip_sha256", "parents", "steps", "by"] as const;
+/** The keys a step holds next to its kind: the clip it acts on, two seconds, a note. */
+const EDIT_STEP_KEYS = ["kind", "of", "from", "to", "note"] as const;
+/** The keys of a step that speak of a paid call. */
+const PAID_STEP_KEYS = ["service", "attempt_id", "cost_usd"] as const;
+/** The most edit records that may lie between the clip a beat plays and a paid clip. */
+export const EDIT_CHAIN_MAX = 3;
+/** The words of the two spend faults, for a parent of an edit record. */
+const PARENT_SPEND_TEXT: Record<"not-in-spend" | "spend-not-video", string> = {
+  "not-in-spend": "the parent has no outcome line of status ok with that sha256 in --spend",
+  "spend-not-video": "the parent has no outcome line of status ok of a service of the AI video group in --spend",
+};
+
+export const editFileName = (sha256: string): string => `${sha256}${EDIT_SUFFIX}`;
+
+/** The folder of the edit records has to be a real folder (not a symlink). */
+function checkEditFolder(dir: string): void {
+  let ok = false;
+  try {
+    const st = fs.lstatSync(dir);
+    ok = st.isDirectory() && !st.isSymbolicLink();
+  } catch {
+    ok = false;
+  }
+  if (!ok) throw new Refusal("edit-record-bad", `--clip-edits ${dir} is not a real folder`);
+}
+
+/** The path of the edit record of a sha256 in its folder; null when no file of that name lies there. */
+function findEditRecord(dir: string, sha256: string): string | null {
+  checkEditFolder(dir);
+  const file = path.join(dir, editFileName(sha256));
+  try {
+    fs.lstatSync(file);
+    return file;
+  } catch {
+    return null;
+  }
+}
+
+export interface EditRecord {
+  clip_sha256: string;
+  parents: string[];
+  by: string;
+  /** The steps as the record holds them. */
+  steps: Json[];
+}
+
+/** An edit record read on content; a fault of its shape refuses edit-record-bad. */
+function readEditRecord(file: string, sha256: string): EditRecord {
+  const bad = (detail: string): Refusal => new Refusal("edit-record-bad", `${editFileName(sha256)}: ${detail}`);
+  let plain = false;
+  try {
+    plain = fs.lstatSync(file).isFile();
+  } catch {
+    plain = false;
+  }
+  if (!plain) throw bad("it is not a plain file (a symlink, a folder or it went away)");
+  let raw: unknown;
+  try {
+    raw = JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch {
+    throw bad("it is not JSON");
+  }
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw bad("it is not a JSON object");
+  const o = raw as Json;
+  if (o.schema !== EDIT_SCHEMA) throw bad(`schema ${show(o.schema)} is not ${EDIT_SCHEMA}`);
+  if (o.clip_sha256 !== sha256) throw bad(`clip_sha256 ${show(o.clip_sha256)} is not the sha256 of its file name`);
+  for (const k of Object.keys(o)) {
+    if (!(EDIT_KEYS as readonly string[]).includes(k)) throw bad(`it holds the key ${JSON.stringify(k)}, which the schema does not hold`);
+  }
+  const parents = asArr(o.parents);
+  if (!Array.isArray(o.parents) || parents.length === 0) throw bad("parents is not a list with at least one sha256");
+  const seen = new Set<string>();
+  parents.forEach((p, i) => {
+    if (!isSha(p)) throw bad(`parents[${i}] ${show(p)} is not 64 hex`);
+    if (p === sha256) throw bad(`parents[${i}] is the edited clip itself`);
+    if (seen.has(p)) throw bad(`parents[${i}] ${p} is named twice`);
+    seen.add(p);
+  });
+  const steps = asArr(o.steps);
+  if (!Array.isArray(o.steps) || steps.length === 0) throw bad("steps is not a list with at least one step");
+  const readSteps: Json[] = [];
+  steps.forEach((item, i) => {
+    // a key that speaks of a paid call passes the shape and is refused by the free check
+    if (typeof item !== "object" || item === null || Array.isArray(item)) throw bad(`steps[${i}] is not an object`);
+    const step = asObj(item);
+    if (typeof step.kind !== "string" || step.kind === "") throw bad(`steps[${i}] holds no kind`);
+    for (const k of Object.keys(step)) {
+      if (!(EDIT_STEP_KEYS as readonly string[]).includes(k) && !(PAID_STEP_KEYS as readonly string[]).includes(k)) throw bad(`steps[${i}] holds the key ${JSON.stringify(k)}, which the schema does not hold`);
+    }
+    if (step.of !== undefined && !isSha(step.of)) throw bad(`steps[${i}] of ${show(step.of)} is not 64 hex`);
+    for (const k of ["from", "to"]) {
+      if (step[k] !== undefined && typeof step[k] !== "number") throw bad(`steps[${i}] ${k} ${show(step[k])} is not a number`);
+    }
+    if (step.note !== undefined && typeof step.note !== "string") throw bad(`steps[${i}] note ${show(step.note)} is not a string`);
+    readSteps.push(step);
+  });
+  const by = o.by;
+  if (typeof by !== "string" || by.trim() === "") throw bad("by is not a non-empty string");
+  return { clip_sha256: sha256, parents: parents as string[], by, steps: readSteps };
+}
+
+/**
+ * The steps of a record held to the free list: a step of another kind, or one with a key that
+ * speaks of a paid call, refuses edit-step-not-free. Steps are counted from 1.
+ */
+function checkStepsFree(id: string, rec: EditRecord): void {
+  rec.steps.forEach((step, i) => {
+    const refuse = (detail: string): Refusal => new Refusal("edit-step-not-free", `clip ${id} sha256=${rec.clip_sha256} step ${i + 1} ${detail}`);
+    if (!(EDIT_STEP_KINDS as readonly string[]).includes(step.kind as string)) throw refuse(`kind ${JSON.stringify(step.kind)} is not one of ${EDIT_STEP_KINDS.join(", ")}`);
+    const paidKeys = PAID_STEP_KEYS.filter((k) => Object.prototype.hasOwnProperty.call(step, k));
+    if (paidKeys.length > 0) throw refuse(`holds the key ${paidKeys.join(", ")}, which speaks of a paid call`);
+  });
+}
+
+/** How a sha256 stands in the spend lines a run read. */
+export type SpendState = "ok" | "not-in-spend" | "spend-not-video";
+
+/**
+ * The answer of the edit way for a clip that is on no ok outcome line. edited: a free edit of
+ * paid clips, with the sha256 of each paid clip the chain ends in, ascending, each once.
+ * refused: the clip goes no further (not-in-spend when no record of it was found, else a code
+ * word of the edit way); `at` is the sha256 the fault is about, and `parents` holds each paid
+ * clip the records of the chain name, for the report of film:check.
+ */
+export type ClipOrigin = { state: "edited"; parents: string[] } | { state: "refused"; code: string; detail: string; at: string; parents: string[] };
+
+/** A fault of the edit way, with the sha256 it is about. */
+class OriginFault extends Error {
+  constructor(readonly code: string, readonly detail: string, readonly at: string) {
+    super(detail);
+  }
+}
+
+export interface OriginAsk {
+  /** The clips[] id of the clip a beat plays, for the lines. */
+  id: string;
+  sha256: string;
+  /** The folder of the edit records; undefined when the option was not given. */
+  edits?: string;
+  /** The spend state of a sha256 among the lines the run read. */
+  state: (sha256: string) => SpendState;
+  /** The look refusal of a paid parent, or null when its record passes; undefined asks for no look. */
+  look?: (sha256: string) => { code: string; detail: string } | null;
+  /** The refusal for a parent that is neither paid nor an edited clip. */
+  unpaid: (sha256: string, state: SpendState) => { code: string; detail: string };
+}
+
+/** The refusal of the clip look of a paid parent; null when the record passes. */
+function parentLookRefusal(sha256: string, v: ClipLookVerdict): { code: string; detail: string } | null {
+  if (v.state === "ok") return null;
+  if (v.state === "stale") return { code: "clip-look-stale", detail: `the parent's clip look record holds checklist version ${v.recordVersion}, this code holds ${CLIP_CHECKLIST_VERSION}` };
+  return { code: "clip-not-looked", detail: `the parent has no passing clip look record (${v.detail})` };
+}
+
+/**
+ * The way in for a clip that is on no ok outcome line: its edit record, read on content, and
+ * the chain of its records to the paid clips. A parent with no ok outcome line may be an edited
+ * clip with a record of its own; a parent with one of a service outside the AI video group
+ * refuses. At most EDIT_CHAIN_MAX edit records lie on the path, and a record that reaches a clip
+ * already read refuses. Each parent in record order shows its spend line, then (when `look` is
+ * given) its clip look. The look of the clip the beat plays is not asked here.
+ */
+export function clipOrigin(a: OriginAsk): ClipOrigin {
+  const { id, sha256 } = a;
+  const dir = a.edits;
+  const first = dir === undefined ? null : findEditRecord(dir, sha256);
+  if (first === null) {
+    return { state: "refused", code: "not-in-spend", detail: `clip ${id} sha256=${sha256} has no outcome line of status ok with that sha256 in --spend${dir === undefined ? "" : ", and --clip-edits holds no edit record of it"}`, at: sha256, parents: [] };
+  }
+  const paid = new Set<string>();
+  /** Each paid clip the records of the chain name, read with no refusal: a record that cannot be read ends its own path. */
+  const collect = (sha: string, file: string, chain: readonly string[]): void => {
+    if (chain.length > EDIT_CHAIN_MAX) return;
+    let rec: EditRecord;
+    try {
+      rec = readEditRecord(file, sha);
+    } catch {
+      return;
+    }
+    for (const p of rec.parents) {
+      if (chain.includes(p)) continue;
+      const st = a.state(p);
+      if (st === "ok") paid.add(p);
+      else if (st === "not-in-spend") {
+        const next = findEditRecord(dir as string, p);
+        if (next !== null) collect(p, next, [...chain, p]);
+      }
+    }
+  };
+  try {
+    collect(sha256, first, [sha256]);
+  } catch (e) {
+    if (!(e instanceof Refusal)) throw e;
+  }
+  /** Walk the record of the clip `sha`, `chain` holding the edited clips read so far, the played clip first. */
+  const walk = (sha: string, file: string, chain: readonly string[]): void => {
+    if (chain.length > EDIT_CHAIN_MAX) throw new OriginFault("edit-chain", `clip ${id} sha256=${sha256}: more than ${EDIT_CHAIN_MAX} edit records lie between the clip a beat plays and a paid clip`, sha256);
+    let rec: EditRecord;
+    try {
+      rec = readEditRecord(file, sha);
+      checkStepsFree(id, rec);
+    } catch (e) {
+      if (!(e instanceof Refusal)) throw e;
+      throw new OriginFault(e.code, e.detail, sha);
+    }
+    for (const p of rec.parents) {
+      if (chain.includes(p)) throw new OriginFault("edit-chain", `clip ${id} sha256=${sha256}: the edit records reach the clip ${p} again`, sha256);
+      const st = a.state(p);
+      // a parent on no ok outcome line may be an edited clip with a record of its own
+      const next = st === "not-in-spend" ? findEditRecord(dir as string, p) : null;
+      if (st !== "ok" && next === null) {
+        const r = a.unpaid(p, st);
+        throw new OriginFault(r.code, r.detail, p);
+      }
+      if (next !== null) {
+        walk(p, next, [...chain, p]);
+        continue;
+      }
+      const refusal = a.look === undefined ? null : a.look(p);
+      if (refusal !== null) throw new OriginFault("edit-parent", `clip ${id} parent sha256=${p} ${refusal.code}: ${refusal.detail}`, p);
+      paid.add(p);
+    }
+  };
+  try {
+    walk(sha256, first, [sha256]);
+  } catch (e) {
+    if (!(e instanceof OriginFault)) throw e;
+    return { state: "refused", code: e.code, detail: e.detail, at: e.at, parents: [...paid].sort() };
+  }
+  return { state: "edited", parents: [...paid].sort() };
+}
+
 /**
  * Each clip beat, and each clip of a two-shot beat, shows its two papers before the first
  * encode, in beat order. The spend rule reads by file hash (film-spec/1 holds no attempt id):
  * among the lines of the --spend files whose file_sha256 is the sha256 of the clip file, one is
  * a kind outcome of status ok, and one of those has a service of the AI video group. Then the
  * clip look record of that sha256 passes (the verdict of video/clipLook.ts, which clip:edit
- * asks for too).
+ * asks for too). A clip on no ok outcome line takes the edit way (clipOrigin): each paid parent
+ * shows the same two papers, and the clip shows the look of its own sha256. A clip of the edit
+ * way leaves the paid clips it came from on its beat, as clip_parents.
  */
-function paidClipGate(plans: readonly BeatPlan[], spend: readonly string[] | undefined, lookDir: string | undefined): void {
-  const clips = plans.flatMap(paidClipsOf);
+function paidClipGate(plans: readonly BeatPlan[], spend: readonly string[] | undefined, lookDir: string | undefined, edits?: string): void {
+  // the bottom clip of a two-shot beat is the second of its two
+  const clips = plans.flatMap((p) => paidClipsOf(p).map(([id, sha256], k) => ({ p, id, sha256, bottom: p.kind === "two-shot" && k === 1 })));
   if (spend === undefined || spend.length === 0) {
     if (clips.length > 0) throw new Refusal("spend-missing", "the spec holds a clip or a two-shot beat and --spend names no file");
     return;
@@ -382,13 +633,37 @@ function paidClipGate(plans: readonly BeatPlan[], spend: readonly string[] | und
   const read = readSpend([...spend]);
   if ("unreadable" in read) throw new Refusal("spend-unreadable", read.unreadable);
   const lines: SpendLine[] = read.lines;
-  for (const [id, sha256] of clips) {
-    const own = lines.filter((l) => l.file_sha256 === sha256);
-    const ok = own.filter((l) => l.kind === "outcome" && l.status === "ok");
-    if (ok.length === 0) throw new Refusal("not-in-spend", `clip ${id} sha256=${sha256} has no outcome line of status ok with that sha256 in --spend`);
-    if (!ok.some((l) => isVideoService(l.service))) throw new Refusal("spend-not-video", `clip ${id} sha256=${sha256} has no outcome line of status ok of a service of the AI video group in --spend`);
+  // the option, when given, names a real folder, whether or not a clip needs the edit way
+  if (edits !== undefined) checkEditFolder(edits);
+  /** The state of a sha256 among the spend lines. */
+  const stateOf = (sha256: string): SpendState => {
+    const ok = lines.filter((l) => l.file_sha256 === sha256 && l.kind === "outcome" && l.status === "ok");
+    if (ok.length === 0) return "not-in-spend";
+    return ok.some((l) => isVideoService(l.service)) ? "ok" : "spend-not-video";
+  };
+  for (const { p, id, sha256, bottom } of clips) {
+    const state = stateOf(sha256);
+    if (state === "spend-not-video") throw new Refusal("spend-not-video", `clip ${id} sha256=${sha256} has no outcome line of status ok of a service of the AI video group in --spend`);
+    let parents: string[] = [];
+    if (state === "not-in-spend") {
+      // a clip on no ok outcome line goes in by an edit record; a clip on one is held to the gate as it stands
+      const origin = clipOrigin({
+        id,
+        sha256,
+        edits,
+        state: stateOf,
+        look: (parent) => parentLookRefusal(parent, checkClipLook(lookDir, parent)),
+        unpaid: (parent, st) => ({ code: "edit-parent", detail: `clip ${id} parent sha256=${parent} ${st}: ${st === "ok" ? "" : PARENT_SPEND_TEXT[st]}` }),
+      });
+      if (origin.state === "refused") throw new Refusal(origin.code, origin.detail);
+      else parents = origin.parents;
+    }
     const refusal = clipLookRefusal(id, sha256, checkClipLook(lookDir, sha256));
     if (refusal !== null) throw new Refusal(refusal.code, refusal.detail);
+    if (parents.length > 0) {
+      if (bottom) p.parentsBottom = parents;
+      else p.parents = parents;
+    }
   }
 }
 
@@ -794,6 +1069,10 @@ export function verifyCut(dir: string): VerifyResult {
 export interface CutBeat extends BeatShape {
   start_frame: number;
   inputs: Record<string, string>;
+  /** The sha256 of each paid clip the top clip is a free edit of, ascending, each once; a beat whose clip is an edited clip holds it and no other beat does. */
+  clip_parents?: string[];
+  /** The sha256 of each paid clip the bottom clip is a free edit of; a two-shot beat whose bottom clip is an edited clip holds it. */
+  clip_bottom_parents?: string[];
   segment: string;
   segment_sha256: string;
 }
@@ -838,7 +1117,8 @@ function inputKeysOf(kind: BeatKind, caption: string | null, watermark: boolean)
  * whole number from 1 to BEAT_N_MAX; `picture.file` is `<slug>.picture.mp4` of the record's
  * film), a sha256 that is not 64 hex, a beat of 0 frames, and a beat n used twice. A two-shot
  * beat has to name its `source_bottom` id and its `clip_bottom_sha256`; a beat of another kind
- * holds neither.
+ * holds neither. `clip_parents` lies on a clip or a two-shot beat alone and
+ * `clip_bottom_parents` on a two-shot beat alone; each is a list of at least one sha256.
  */
 export function readCutRecord(dir: string): CutRecord {
   const bad = (detail: string): Refusal => new Refusal("record-bad", `${dir}: ${detail}`);
@@ -923,12 +1203,26 @@ export function readCutRecord(dir: string): CutRecord {
     const inputs = asObj(b.inputs);
     const want = inputKeysOf(kind, caption, watermark);
     if (Object.keys(inputs).length !== want.length || !want.every((k) => isSha(inputs[k]))) throw bad(`beat ${b.n} inputs ${show(JSON.stringify(b.inputs))} are not the sha256 of ${want.join(", ")}`);
+    /** The list of paid parents under `key`, when the beat holds it; the beat has to be of a kind that may hold the key. */
+    const parentsUnder = (key: "clip_parents" | "clip_bottom_parents", mayHold: boolean): string[] | undefined => {
+      const v = b[key];
+      if (v === undefined) return undefined;
+      if (!mayHold) throw bad(`beat ${b.n} of the kind ${kind} holds a ${key}`);
+      if (!Array.isArray(v) || v.length === 0) throw bad(`beat ${b.n} ${key} is not a list with at least one sha256`);
+      if (v.some((s) => !isSha(s))) throw bad(`beat ${b.n} ${key} holds an entry that is not 64 hex`);
+      return v as string[];
+    };
+    const parents = parentsUnder("clip_parents", kind === "clip" || kind === "two-shot");
+    const parentsBottom = parentsUnder("clip_bottom_parents", kind === "two-shot");
     if (b.segment !== segmentName(b.n)) throw bad(`beat ${b.n} segment ${show(b.segment)} is not ${segmentName(b.n)}`);
     const segmentSha = b.segment_sha256;
     if (!isSha(segmentSha)) throw bad(`beat ${b.n} segment_sha256 ${show(segmentSha)} is not 64 hex`);
     const beat: CutBeat = { n: b.n, kind, seconds: b.seconds, frames: b.frames, start_frame: start, source, caption, watermark, inputs: {}, segment: segmentName(b.n), segment_sha256: segmentSha };
     for (const k of want) beat.inputs[k] = inputs[k] as string;
     if (kind === "two-shot") beat.source_bottom = bottom as string;
+    // the lists of paid parents sit on the beat, not in inputs: a beat that holds none keeps the bytes of its record
+    if (parents !== undefined) beat.clip_parents = parents;
+    if (parentsBottom !== undefined) beat.clip_bottom_parents = parentsBottom;
     start += b.frames;
     return beat;
   });
@@ -1009,6 +1303,8 @@ export interface InputFlags {
   spend?: string[];
   /** The look folder of the clip look records; a clip or a two-shot beat needs a passing one. */
   clipLook?: string;
+  /** The folder of the edit records (clip-free-edit/1) of the clips that are free edits of paid clips. */
+  clipEdits?: string;
   /** The folder of the caption PNGs. */
   captions?: string;
   /** The logo of each card beat. */
@@ -1038,13 +1334,13 @@ export interface RecutArgs extends InputFlags {
 
 export type FilmCutArgs = BuildArgs | VerifyArgs | RecutArgs;
 
-const INPUT_FLAGS = ["--clips", "--screens", "--spend", "--clip-look", "--captions", "--card-logo", "--watermark"] as const;
-const BUILD_LINE = "film:cut build --spec <file> --clips <dir> --screens <dir> --out <dir> [--spend <file>]... [--clip-look <dir>] [--captions <dir>] [--card-logo <png>] [--watermark <png>]";
+const INPUT_FLAGS = ["--clips", "--screens", "--spend", "--clip-look", "--captions", "--card-logo", "--watermark", "--clip-edits"] as const;
+const BUILD_LINE = "film:cut build --spec <file> --clips <dir> --screens <dir> --out <dir> [--spend <file>]... [--clip-look <dir>] [--captions <dir>] [--card-logo <png>] [--watermark <png>] [--clip-edits <dir>]";
 
 const USAGE =
   `usage ${BUILD_LINE} | ` +
   "film:cut verify --cut <dir> | " +
-  "film:cut recut --spec <file> --from <cut dir> --beats <n,n,..> --out <new dir> with the --clips, --screens, --spend, --clip-look, --captions, --card-logo and --watermark of build";
+  "film:cut recut --spec <file> --from <cut dir> --beats <n,n,..> --out <new dir> with the --clips, --screens, --spend, --clip-look, --captions, --card-logo, --watermark and --clip-edits of build";
 
 const FLAGS: Readonly<Record<string, readonly string[]>> = {
   build: ["--spec", "--out", ...INPUT_FLAGS],
@@ -1085,6 +1381,7 @@ export function parseFilmCutArgs(argv: string[]): FilmCutArgs {
     if (vals["--captions"] !== undefined) f.captions = vals["--captions"];
     if (vals["--card-logo"] !== undefined) f.cardLogo = vals["--card-logo"];
     if (vals["--watermark"] !== undefined) f.watermark = vals["--watermark"];
+    if (vals["--clip-edits"] !== undefined) f.clipEdits = vals["--clip-edits"];
     return f;
   };
   if (verb === "verify") return { verb, cut: vals["--cut"] };
@@ -1179,7 +1476,23 @@ function assemble(o: Assemble): { lines: string[]; record: CutRecord } {
       const sha = contactSheet.sha256File(file);
       lines.push(`film-cut beat=${p.n} kind=${p.kind} frames=${p.frames} sha256=${sha}`);
       // source_bottom sits on a two-shot beat alone: a beat of another kind keeps the bytes of its record
-      beats.push({ n: p.n, kind: p.kind, seconds: p.seconds, frames: p.frames, start_frame: start, source: p.source, source_bottom: p.kind === "two-shot" ? (p.source_bottom as string) : undefined, caption: p.caption, watermark: p.watermark, inputs: { ...p.inputs }, segment: p.segment, segment_sha256: sha });
+      beats.push({
+        n: p.n,
+        kind: p.kind,
+        seconds: p.seconds,
+        frames: p.frames,
+        start_frame: start,
+        source: p.source,
+        source_bottom: p.kind === "two-shot" ? (p.source_bottom as string) : undefined,
+        // the lists of paid parents sit on a beat whose clip is an edited clip alone
+        clip_parents: p.parents === undefined ? undefined : [...p.parents],
+        clip_bottom_parents: p.parentsBottom === undefined ? undefined : [...p.parentsBottom],
+        caption: p.caption,
+        watermark: p.watermark,
+        inputs: { ...p.inputs },
+        segment: p.segment,
+        segment_sha256: sha,
+      });
       start += p.frames;
     }
     const stream = checkSegments(segDir, plans, film);
@@ -1237,7 +1550,7 @@ function buildCut(a: BuildArgs): string[] {
   const shared = readShared(a, film, shapes);
   const plans = shapes.map((s) => readInputs(s, a, film, shared, false));
   // the paid clip gate sits before the ffmpeg lookup
-  paidClipGate(plans, a.spend, a.clipLook);
+  paidClipGate(plans, a.spend, a.clipLook, a.clipEdits);
   const ffmpeg = systemFfmpeg("build");
   probeClips(plans, film);
   const tags = probeScreens(plans, film) ?? DEFAULT_TAGS;
@@ -1281,12 +1594,13 @@ function recutCut(a: RecutArgs): string[] {
     if (!same) {
       throw new Refusal("beat-changed", `${s.n} is not named in --beats and differs from the old cut; name it in --beats, or keep its kind, seconds, source, source_bottom, caption, watermark and input files`);
     }
-    plans.push({ ...p, inputs: { ...ob.inputs } });
+    // the lists of paid parents of the beat come from the old record: the edit way is not asked again
+    plans.push({ ...p, inputs: { ...ob.inputs }, ...(ob.clip_parents === undefined ? {} : { parents: ob.clip_parents }), ...(ob.clip_bottom_parents === undefined ? {} : { parentsBottom: ob.clip_bottom_parents }) });
     copies.set(s.n, { file: path.join(fromSeg, ob.segment), sha: ob.segment_sha256 });
   }
   const namedPlans = plans.filter((p) => named.has(p.n));
   // the paid clip gate runs on the named beats alone; an unchanged clip beat is held to the old cut by the hash of its file
-  paidClipGate(namedPlans, a.spend, a.clipLook);
+  paidClipGate(namedPlans, a.spend, a.clipLook, a.clipEdits);
   const ffmpeg = systemFfmpeg("recut");
   probeClips(namedPlans, film);
   const tags = probeScreens(plans, film) ?? DEFAULT_TAGS;
