@@ -193,7 +193,9 @@ After the parts come the report lines. They change no exit code.
     with `edit-parents-differ` and its parents add none.
   - When it refuses (`edit-record-bad`, `edit-step-not-free`, `edit-chain`), the paid parents its
     records name count whatever the cut record holds: their `reached=edit` lines stand next to
-    the FAIL line of the clip, and no `edit-parents-differ` line is printed.
+    the FAIL line of the clip, and no `edit-parents-differ` line is printed. A record past the
+    first 3 on a path is not read (`edit-chain` names that fault), so for `edit-chain` only the
+    paid parents of the first 3 records on a path count.
   - A parent that is on no ok clip outcome line is not reached, and the other paid parents the
     records name still count.
 

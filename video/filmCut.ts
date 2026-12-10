@@ -511,7 +511,9 @@ export type SpendState = "ok" | "not-in-spend" | "spend-not-video";
  * paid clips, with the sha256 of each paid clip the chain ends in, ascending, each once.
  * refused: the clip goes no further (not-in-spend when no record of it was found, else a code
  * word of the edit way); `at` is the sha256 the fault is about, and `parents` holds each paid
- * clip the records of the chain name, for the report of film:check.
+ * clip the records of the chain name, for the report of film:check. A record past the first
+ * EDIT_CHAIN_MAX on a path is not read, so a refused answer holds the parents of those first
+ * records alone (edit-chain for a fourth record).
  */
 export type ClipOrigin = { state: "edited"; parents: string[] } | { state: "refused"; code: string; detail: string; at: string; parents: string[] };
 
@@ -548,9 +550,11 @@ function parentLookRefusal(sha256: string, v: ClipLookVerdict): { code: string; 
  * the chain of its records to the paid clips. A parent with no ok outcome line may be an edited
  * clip with a record of its own; a parent with one of a service outside the AI video group
  * refuses. At most EDIT_CHAIN_MAX edit records lie on the path, and a record that reaches a clip
- * already read refuses. Each parent in record order shows its spend line, then (when `look` is
- * given) its clip look. The walk is record by record: an edited parent's record is read before
- * the next parent is asked. The look of the clip the beat plays is not asked here.
+ * already read refuses. On a refused answer `parents` holds the paid clips of the records read:
+ * those of the first EDIT_CHAIN_MAX on a path alone. Each parent in record order shows its spend
+ * line, then (when `look` is given) its clip look. The walk is record by record: an edited
+ * parent's record is read before the next parent is asked. The look of the clip the beat plays
+ * is not asked here.
  */
 export function clipOrigin(a: OriginAsk): ClipOrigin {
   const { id, sha256 } = a;
@@ -560,8 +564,9 @@ export function clipOrigin(a: OriginAsk): ClipOrigin {
     return { state: "refused", code: "not-in-spend", detail: `clip ${id} sha256=${sha256} has no outcome line of status ok with that sha256 in --spend${dir === undefined ? "" : ", and --clip-edits holds no edit record of it"}`, at: sha256, parents: [] };
   }
   const paid = new Set<string>();
-  /** Each paid clip the records of the chain name, read with no refusal: a record that cannot be read ends its own path. */
+  /** Each paid clip the records of the chain name, read with no refusal: a record that cannot be read, or lies past the first EDIT_CHAIN_MAX on its path, ends its own path. */
   const collect = (sha: string, file: string, chain: readonly string[]): void => {
+    // the walk refuses such a record (edit-chain), so its parents stay out
     if (chain.length > EDIT_CHAIN_MAX) return;
     let rec: EditRecord;
     try {

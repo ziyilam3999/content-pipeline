@@ -1208,6 +1208,34 @@ describe("[8] film:check", () => {
     expect(outLines(r)).toContain(REPORT_3());
     expect(editLines(outLines(r))).toEqual([`spend-item attempt=${A1()} reached=edit`, `spend-item attempt=${A2()} reached=edit`]);
   });
+
+  ffTest("[8] a chain of 4 edit records at the check: FAIL spend clip 2 edit-chain, and only the paid parents of the first 3 records count: P2, which the third record names, prints reached=edit, and P1, which the fourth names, is not reached", () => {
+    // the path of E at the check: E, then A, B and C, three made-up edited clips; the record of B names P2, the record of C names P1
+    const abc = ["a", "b", "c"].map((k) => sha(`made-up clip ${k} between E and the paid clips`));
+    /** A record of the edited clip `at`: `parents`, and one trim step of `of`. */
+    const record = (at: string, parents: string[], of: string): { at: string; text: string } => ({ at, text: `${JSON.stringify(editRecord(at, parents, [{ kind: "trim", of }]), null, 2)}\n` });
+    const edits = editsLike(X, (rs) => {
+      void (editAt(rs, E()).text = record(E(), [abc[0]], abc[0]).text);
+      rs.push(record(abc[0], [abc[1]], abc[1]), record(abc[1], [abc[2], P2()], abc[2]), record(abc[2], [P1()], P1()));
+    });
+    // the answer of the edit way on its own: refused edit-chain, with the parents P2 alone
+    const paid = [P1(), P2(), P3()];
+    const origin = filmCut.clipOrigin({ id: "clip-e", sha256: E(), edits, state: (s) => (paid.includes(s) ? "ok" : "not-in-spend"), unpaid: () => ({ code: "edit-parent", detail: "" }) });
+    expect(origin).toMatchObject({ state: "refused", code: "edit-chain", parents: [P2()] });
+    // P3 by its own frames and P2 by the third record are reached; P1, named by the fourth record, is not
+    const r = runCheck(checkArgv(X, OUT, { edits }));
+    expect([r.code, r.err]).toEqual([1, ""]);
+    expect(outLines(r)).toEqual([
+      "PASS shape",
+      "PASS beats",
+      "PASS picture",
+      "PASS flicker 3",
+      `FAIL spend clip 2 edit-chain clip clip-e sha256=${E()}: more than 3 edit records lie between the clip a beat plays and a paid clip`,
+      "spend-report clips paid=3 reached=2 not-reached=1 not-reached usd=0.15 clips usd=0.45 other usd=0",
+      `spend-item attempt=${A1()} usd=0.15 reached=no`,
+      `spend-item attempt=${A2()} reached=edit`,
+    ]);
+  });
 });
 
 // ── [9] free and read-only ────────────────────────────────────────────────────────────────
@@ -1285,6 +1313,8 @@ describe("[10] the docs and the usual checks", () => {
     expect(doc).toContain("else `edit-record-bad`");
     // the report counts the parents of a refused edit way whatever the cut record holds, as the code does
     for (const sentence of ["the lists are not compared", "count whatever the cut record holds"]) expect(doc).toContain(sentence);
+    // and for edit-chain only those of the first 3 records on a path: a fourth record is not read
+    expect(doc).toMatch(/A record past the\s+first 3 on a path is not read \(`edit-chain` names that fault\), so for `edit-chain` only the\s+paid parents of the first 3 records on a path count\./);
   });
 
   test("[10] the header of tools/filmCut.ts and of tools/filmCheck.ts each name --clip-edits once", () => {
