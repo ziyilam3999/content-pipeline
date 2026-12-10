@@ -16,6 +16,7 @@ import * as path from "path";
 import * as contactSheet from "../contactSheet";
 import { STILL_SERVICE, VIDEO_SERVICE, outcomeLine, writeClipLook, writeLines } from "../clipEditFixture";
 import { pathInsideRepo, resolveProbeTool } from "../clipIntake";
+import { CLIP_CHECKLIST_VERSION } from "../clipLook";
 import { checkFilmSpec } from "../filmSpec";
 import * as filmCut from "../filmCut";
 import { CUT_ENCODE, DEFAULT_TAGS, type CliResult } from "../filmCut";
@@ -584,6 +585,8 @@ describe("(4) the paid clip gate", () => {
     make: (w: CutWorld) => string[];
     code: string;
     detail?: string;
+    /** The one stderr line of the arm, whole; the current checklist version is not in it. */
+    whole?: (w: CutWorld) => string;
   }
   const arms: Arm[] = [
     { name: "no --spend with a clip beat", make: () => [], code: "spend-missing" },
@@ -604,13 +607,22 @@ describe("(4) the paid clip gate", () => {
     { name: "no look record", make: (w) => (noLooks(w), [...look(w), ...spend(w)]), code: "clip-not-looked" },
     { name: "no --clip-look option at all", make: (w) => spend(w), code: "clip-not-looked" },
     { name: "a look record of another checklist version", make: (w) => (writeClipLook(w.look, sha1(w), { checklist_version: "000000000000" }), [...look(w), ...spend(w)]), code: "clip-look-stale" },
-    { name: "a clip-look/1 record", make: (w) => (writeClipLook(w.look, sha1(w), { schema: "clip-look/1" }), [...look(w), ...spend(w)]), code: "clip-look-stale" },
+    {
+      // the record keeps the current checklist version: the line names the old schema, and no version
+      name: "a clip-look/1 record",
+      make: (w) => (writeClipLook(w.look, sha1(w), { schema: "clip-look/1" }), [...look(w), ...spend(w)]),
+      code: "clip-look-stale",
+      whole: (w) => `clip-look-stale source clip-1 sha256=${sha1(w)}: its clip look record is of the old schema clip-look/1, this code reads clip-look/2; look at the clip again and ack it under the current lines`,
+    },
   ];
 
   test.each(arms)("(4) $name refuses $code before the first encode, and the out folder is as it was", (a) => {
     const w = gateWorld();
     const before = snap(w.out);
-    refused(run([...gateFlags(w), ...a.make(w)]), a.code, a.detail);
+    const r = run([...gateFlags(w), ...a.make(w)]);
+    refused(r, a.code, a.detail);
+    // an arm with its whole line gets that line alone, with no version beside it
+    if (a.whole !== undefined) expect([r.err, r.err.includes(CLIP_CHECKLIST_VERSION)]).toEqual([`${a.whole(w)}\n`, false]);
     expect(snap(w.out)).toEqual(before);
   });
 

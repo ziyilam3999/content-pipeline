@@ -489,13 +489,13 @@ describe("clip:look verdict on content", () => {
   });
 
   test("(6s) a record of another checklist version is stale, before its content is read", () => {
-    expect(verdictOf({ checklist_version: "000000000000" })).toEqual({ state: "stale", recordVersion: "000000000000" });
-    expect(verdictOf({ checklist_version: "000000000000", answers: { C1: "no" } })).toEqual({ state: "stale", recordVersion: "000000000000" });
+    expect(verdictOf({ checklist_version: "000000000000" })).toEqual({ state: "stale", recordVersion: "000000000000", oldSchema: false, judged: CLIP_CHECKLIST_VERSION });
+    expect(verdictOf({ checklist_version: "000000000000", answers: { C1: "no" } })).toEqual({ state: "stale", recordVersion: "000000000000", oldSchema: false, judged: CLIP_CHECKLIST_VERSION });
     // under the lines with one word changed the current record reads as stale
     const changed = CLIP_LINES.map((l, i) => (i === 1 ? { ...l, text: l.text.replace("colour", "color") } : l));
     const dir = tmp("old-lines");
     writeClipLook(dir, SHA);
-    expect(checkClipLook(dir, SHA, changed)).toEqual({ state: "stale", recordVersion: CLIP_CHECKLIST_VERSION });
+    expect(checkClipLook(dir, SHA, changed)).toEqual({ state: "stale", recordVersion: CLIP_CHECKLIST_VERSION, oldSchema: false, judged: checklistVersion(changed) });
     expect(clipLookRecordFault(passingClipLook(SHA), SHA)).toBeNull();
   });
 
@@ -506,10 +506,53 @@ describe("clip:look verdict on content", () => {
       ),
     );
     expect(four).toBe("b583f9a1dcea");
-    expect(verdictOf({ schema: "clip-look/1", checklist_version: four, answers: { C1: "yes", C2: "yes", C4: "yes", C5: "yes" } })).toEqual({ state: "stale", recordVersion: four });
-    expect(verdictOf({ schema: "clip-look/1", checklist_version: four, answers: { C1: "no" } })).toEqual({ state: "stale", recordVersion: four });
-    expect(verdictOf({ schema: "clip-look/1", checklist_version: undefined })).toEqual({ state: "stale", recordVersion: "clip-look/1" });
-    expect(clipLookRefusal("ai", SHA, { state: "stale", recordVersion: four })?.detail).toContain(four);
+    expect(verdictOf({ schema: "clip-look/1", checklist_version: four, answers: { C1: "yes", C2: "yes", C4: "yes", C5: "yes" } })).toEqual({ state: "stale", recordVersion: four, oldSchema: true, judged: CLIP_CHECKLIST_VERSION });
+    expect(verdictOf({ schema: "clip-look/1", checklist_version: four, answers: { C1: "no" } })).toEqual({ state: "stale", recordVersion: four, oldSchema: true, judged: CLIP_CHECKLIST_VERSION });
+    expect(verdictOf({ schema: "clip-look/1", checklist_version: undefined })).toEqual({ state: "stale", recordVersion: "clip-look/1", oldSchema: true, judged: CLIP_CHECKLIST_VERSION });
+    expect(clipLookRefusal("ai", SHA, { state: "stale", recordVersion: four, oldSchema: false, judged: CLIP_CHECKLIST_VERSION })?.detail).toContain(four);
+  });
+
+  test("(6sb) a clip-look/1 record is named by its schema in the clip-look-stale detail, with no checklist version: the current version, absent, empty, blanks, a number, the four-line version", () => {
+    const OLD = `source ai sha256=${SHA}: its clip look record is of the old schema clip-look/1, this code reads clip-look/2; look at the clip again and ack it under the current lines`;
+    expect(OLD).not.toContain(CLIP_CHECKLIST_VERSION);
+    const held: [string, unknown][] = [
+      ["the current version", CLIP_CHECKLIST_VERSION],
+      ["absent", undefined],
+      ["an empty string", ""],
+      ["three blanks", "   "],
+      ["the number 5", 5],
+      ["the four-line version", "b583f9a1dcea"],
+    ];
+    for (const [named, version] of held) {
+      const v = verdictOf({ schema: "clip-look/1", checklist_version: version });
+      const r = clipLookRefusal("ai", SHA, v);
+      // the verdict keeps the version the record holds; the schema name when it holds none
+      expect([named, v]).toEqual([named, { state: "stale", recordVersion: typeof version === "string" && version.trim() !== "" ? version : "clip-look/1", oldSchema: true, judged: CLIP_CHECKLIST_VERSION }]);
+      expect([named, r?.code, r?.detail]).toEqual([named, "clip-look-stale", OLD]);
+    }
+  });
+
+  test("(6sc) a record of another checklist version is named by its version and the current one in the clip-look-stale detail: 000000000000, and the text clip-look/1 as a version of a clip-look/2 record", () => {
+    const tail = "; look at the clip again and ack it under the current lines";
+    const other = verdictOf({ checklist_version: "000000000000" });
+    expect(other).toEqual({ state: "stale", recordVersion: "000000000000", oldSchema: false, judged: CLIP_CHECKLIST_VERSION });
+    expect(clipLookRefusal("ai", SHA, other)?.detail).toBe(`source ai sha256=${SHA}: its clip look record holds checklist version 000000000000, this code holds ${CLIP_CHECKLIST_VERSION}${tail}`);
+    // the text of the old schema name in the version field of a clip-look/2 record is a version, not a schema
+    const named = verdictOf({ checklist_version: "clip-look/1" });
+    expect(named).toEqual({ state: "stale", recordVersion: "clip-look/1", oldSchema: false, judged: CLIP_CHECKLIST_VERSION });
+    expect(clipLookRefusal("ai", SHA, named)?.detail).toBe(`source ai sha256=${SHA}: its clip look record holds checklist version clip-look/1, this code holds ${CLIP_CHECKLIST_VERSION}${tail}`);
+  });
+
+  test("(6sd) a record of the current version judged under lines with one word changed: the detail names the record's version and the judged one, each once", () => {
+    const changed = CLIP_LINES.map((l, i) => (i === 1 ? { ...l, text: l.text.replace("colour", "color") } : l));
+    const judged = checklistVersion(changed);
+    expect(judged).not.toBe(CLIP_CHECKLIST_VERSION);
+    const dir = tmp("old-lines");
+    writeClipLook(dir, SHA);
+    const detail = clipLookRefusal("ai", SHA, checkClipLook(dir, SHA, changed))?.detail;
+    const times = (text: string | undefined, part: string): number => (text === undefined ? -1 : text.split(part).length - 1);
+    expect([times(detail, CLIP_CHECKLIST_VERSION), times(detail, judged)]).toEqual([1, 1]);
+    expect(detail).toBe(`source ai sha256=${SHA}: its clip look record holds checklist version ${CLIP_CHECKLIST_VERSION}, this code holds ${judged}; look at the clip again and ack it under the current lines`);
   });
 
   test("(6x) a hand record with a huge duration_s refuses clip-not-looked without throwing RangeError", () => {
@@ -950,7 +993,7 @@ describe("clip:look refusal text", () => {
     const missing = clipLookRefusal("ai", "ab".repeat(32), { state: "missing", detail: "no look folder was named" });
     expect(missing?.code).toBe("clip-not-looked");
     expect(missing?.detail).toContain(`source ai sha256=${"ab".repeat(32)}`);
-    const stale = clipLookRefusal("ai", "ab".repeat(32), { state: "stale", recordVersion: "000000000000" });
+    const stale = clipLookRefusal("ai", "ab".repeat(32), { state: "stale", recordVersion: "000000000000", oldSchema: false, judged: CLIP_CHECKLIST_VERSION });
     expect(stale?.code).toBe("clip-look-stale");
     expect(stale?.detail).toContain("000000000000");
     expect(clipLookRefusal("ai", "ab".repeat(32), { state: "ok", version: CLIP_CHECKLIST_VERSION })).toBeNull();

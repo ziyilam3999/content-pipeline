@@ -41,7 +41,7 @@ import { Refusal, SERVICE_CAP_GROUPS } from "../adapters/videogen";
 import * as contactSheet from "./contactSheet";
 import { pathInsideRepo, resolveProbeTool, type ProbeTool } from "./clipIntake";
 import { readSpend, type SpendLine } from "./clipEdit";
-import { CLIP_CHECKLIST_VERSION, checkClipLook, clipLookRefusal, type ClipLookVerdict } from "./clipLook";
+import { checkClipLook, clipLookRefusal, clipLookStaleClause, type ClipLookVerdict } from "./clipLook";
 import { FPS_MAX, SCREENS_ENCODE, WATERMARK_MARGIN_X, WATERMARK_Y, stepFrames } from "./filmScreens";
 import { SLUG_RE, checkFilmSpec } from "./filmSpec";
 import { decodePng } from "./pngProbe";
@@ -541,7 +541,7 @@ export interface OriginAsk {
 /** The refusal of the clip look of a paid parent; null when the record passes. */
 function parentLookRefusal(sha256: string, v: ClipLookVerdict): { code: string; detail: string } | null {
   if (v.state === "ok") return null;
-  if (v.state === "stale") return { code: "clip-look-stale", detail: `the parent's clip look record holds checklist version ${v.recordVersion}, this code holds ${CLIP_CHECKLIST_VERSION}` };
+  if (v.state === "stale") return { code: "clip-look-stale", detail: clipLookStaleClause("the parent's", v) };
   return { code: "clip-not-looked", detail: `the parent has no passing clip look record (${v.detail})` };
 }
 

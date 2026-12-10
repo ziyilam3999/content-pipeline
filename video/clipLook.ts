@@ -81,7 +81,7 @@ export function checklistVersion(lines: readonly ClipLine[] = CLIP_LINES): strin
     .slice(0, 12);
 }
 
-/** The checklist version of CLIP_LINES as this code holds it. */
+/** The checklist version of CLIP_LINES, as the lines of this code give it. */
 export const CLIP_CHECKLIST_VERSION: string = checklistVersion();
 
 // ── small JSON helpers ─────────────────────────────────────────────────────────────────
@@ -299,9 +299,19 @@ export function clipLookRecordFault(raw: unknown, sha: string, lines: readonly C
 
 // ── the gate (one verdict for clip:edit apply, clip:edit check and film:cut) ────────────
 
+/** Why a record is stale: by its schema, or by the checklist version it holds against the one it was judged with. */
+export interface ClipLookStale {
+  /** The record's checklist version; the schema name when a record of the old schema holds none. */
+  recordVersion: string;
+  /** The record is of the old schema (the four lines): the schema makes it stale, not a version. */
+  oldSchema: boolean;
+  /** The checklist version the record was judged against, from the lines of the call. */
+  judged: string;
+}
+
 export type ClipLookVerdict =
   | { state: "ok"; version: string }
-  | { state: "stale"; recordVersion: string }
+  | ({ state: "stale" } & ClipLookStale)
   | { state: "missing"; detail: string };
 
 /**
@@ -320,16 +330,29 @@ export function checkClipLook(lookDir: string | undefined, sha: string, lines: r
   }
   const o = asObj(raw);
   if (o.clip_sha256 !== sha) return { state: "missing", detail: "the record there is of another clip" };
-  if (o.schema === CLIP_LOOK_SCHEMA_OLD) return { state: "stale", recordVersion: typeof o.checklist_version === "string" && o.checklist_version.trim() !== "" ? o.checklist_version : CLIP_LOOK_SCHEMA_OLD };
+  const judged = checklistVersion(lines);
+  if (o.schema === CLIP_LOOK_SCHEMA_OLD) {
+    return { state: "stale", oldSchema: true, judged, recordVersion: typeof o.checklist_version === "string" && o.checklist_version.trim() !== "" ? o.checklist_version : CLIP_LOOK_SCHEMA_OLD };
+  }
   if (o.schema !== CLIP_LOOK_SCHEMA) return { state: "missing", detail: "the record there is of another schema" };
   if (typeof o.checklist_version !== "string" || o.checklist_version.trim() === "") {
     return { state: "missing", detail: "the record holds no checklist version" };
   }
-  const version = checklistVersion(lines);
-  if (o.checklist_version !== version) return { state: "stale", recordVersion: o.checklist_version };
+  if (o.checklist_version !== judged) return { state: "stale", oldSchema: false, judged, recordVersion: o.checklist_version };
   const fault = clipLookRecordFault(o, sha, lines);
   if (fault !== null) return { state: "missing", detail: `the record does not pass: ${fault}` };
-  return { state: "ok", version };
+  return { state: "ok", version: judged };
+}
+
+/**
+ * The stale clause of a refusal, in one wording: `whose` is "its" for a clip a beat plays and
+ * "the parent's" for a parent of an edited clip. A record of the old schema is named by its
+ * schema, with no version: its version, if it holds one, is not what makes it stale.
+ */
+export function clipLookStaleClause(whose: "its" | "the parent's", s: ClipLookStale): string {
+  return s.oldSchema
+    ? `${whose} clip look record is of the old schema ${CLIP_LOOK_SCHEMA_OLD}, this code reads ${CLIP_LOOK_SCHEMA}`
+    : `${whose} clip look record holds checklist version ${s.recordVersion}, this code holds ${s.judged}`;
 }
 
 /** The code and the detail of the refusal a caller of the verdict throws for one source; null when the record passes. */
@@ -338,9 +361,7 @@ export function clipLookRefusal(id: string, sha: string, v: ClipLookVerdict): { 
   if (v.state === "stale") {
     return {
       code: "clip-look-stale",
-      detail:
-        `source ${id} sha256=${sha}: its clip look record holds checklist version ${v.recordVersion}, this code holds ${CLIP_CHECKLIST_VERSION}; ` +
-        "look at the clip again and ack it under the current lines",
+      detail: `source ${id} sha256=${sha}: ${clipLookStaleClause("its", v)}; look at the clip again and ack it under the current lines`,
     };
   }
   return {
