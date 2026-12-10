@@ -176,7 +176,7 @@ and its beat holds no parent list, whatever lies in `--clip-edits`.
 - `parents`: the sha256 of one or more clips the edit was made from, each once, none the edited
   clip itself.
 - `steps`: one or more steps, each with a `kind` of this closed list: reverse, trim, join, speed,
-  scale, fps, pad, hold. A step may hold three more keys: `of` (the sha256 of the clip it acts
+  scale, fps, pad, hold. A step may hold four more keys: `of` (the sha256 of the clip it acts
   on), `from` and `to` (two seconds), and `note` (a string). A step that holds a `service`,
   `attempt_id` or `cost_usd` key, of any value, is not free (`edit-step-not-free`), and a key of
   another name refuses `edit-record-bad`.
