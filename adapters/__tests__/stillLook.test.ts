@@ -651,13 +651,79 @@ describe("a69 checkLook", () => {
   it("a still-look/2 record with no, a null or a number checklist version reads as stale with code look-stale", () => {
     const { dir, sha } = looked();
     const record = JSON.parse(fs.readFileSync(fileOf(dir, sha), "utf8")) as Record<string, unknown>;
-    for (const version of [undefined, null, 5]) {
+    for (const version of [undefined, null, 5, "", "   "]) {
       fs.writeFileSync(fileOf(dir, sha), JSON.stringify({ ...record, checklist_version: version }));
       const v = sl.checkLook(dir, sha);
       expect(v.state).toBe("stale");
       expect(sl.lookRefusal("still", "ab".repeat(32), v)?.code).toBe("look-stale");
     }
   });
+
+  /** The stale refusal of a still-look/2 record with no checklist version that can be read. */
+  const noVersionText = (judged: string): string =>
+    `look-stale still sha256=${"ab".repeat(32)}: its look record has no checklist version (field missing, blank or not a string), this code holds ${judged}; ` +
+    "look at it again and ack it under the current lines";
+  /** printed: what String() made of the value, which the detail must not print as a version. */
+  const NO_VERSIONS: { name: string; held: unknown; printed?: string }[] = [
+    { name: "no checklist version field", held: undefined },
+    { name: "a null checklist version", held: null },
+    { name: "a number for its checklist version", held: 5, printed: "version 5" },
+    { name: "a boolean for its checklist version", held: true, printed: "version true" },
+    { name: "a list for its checklist version", held: ["x"], printed: "version x" },
+    { name: "an empty checklist version", held: "" },
+    { name: "a blank checklist version", held: "   " },
+    { name: "an object for its checklist version", held: {} },
+  ];
+  for (const c of NO_VERSIONS) {
+    it(`a still-look/2 record with ${c.name} reads as stale and the detail says the record has no checklist version`, () => {
+      const dir = mkTmp();
+      const s = "ab".repeat(32);
+      const file = path.join(dir, `${s}.look.json`);
+      fs.writeFileSync(file, JSON.stringify({ schema: "still-look/2", still_sha256: s, checklist_version: c.held }));
+      // an undefined value leaves the field out of the file
+      expect(Object.prototype.hasOwnProperty.call(JSON.parse(fs.readFileSync(file, "utf8")), "checklist_version")).toBe(c.held !== undefined);
+      const v = sl.checkLook(dir, s);
+      expect(v).toEqual({ state: "stale", oldSchema: false, judged: sl.LOOK_CHECKLIST_VERSION, recordVersion: null });
+      const r = sl.lookRefusal("still", s, v);
+      expect(r?.code).toBe("look-stale");
+      expect(r?.message).toBe(noVersionText(sl.LOOK_CHECKLIST_VERSION));
+      for (const raw of ["undefined", "null", "[object Object]", "holds checklist version", " , ", ...(c.printed === undefined ? [] : [c.printed])]) {
+        expect(r?.message).not.toContain(raw);
+      }
+    });
+  }
+
+  it("a still-look/2 record with no checklist version field, judged under a changed line, names the version of those lines", () => {
+    const changed = sl.LOOK_LINES.map((l, i) => (i === 0 ? { ...l, text: l.text.replace("right", "left") } : l));
+    const other = sl.checklistVersion(changed);
+    expect(other).toBe("a486dd72f249");
+    expect(other).not.toBe(sl.LOOK_CHECKLIST_VERSION);
+    const dir = mkTmp();
+    const s = "ab".repeat(32);
+    fs.writeFileSync(path.join(dir, `${s}.look.json`), JSON.stringify({ schema: "still-look/2", still_sha256: s }));
+    const v = sl.checkLook(dir, s, changed);
+    expect(v).toEqual({ state: "stale", oldSchema: false, judged: other, recordVersion: null });
+    expect(sl.lookRefusal("still", s, v)?.message).toBe(noVersionText(other));
+  });
+
+  /** Readable strings that look like what String() makes of a missing value: each is a version of its own. */
+  for (const held of ["undefined", "null", "5"]) {
+    it(`a still-look/2 record whose checklist version is the string "${held}" gets the version text, not the no-version text`, () => {
+      const { dir, sha } = looked();
+      const record = JSON.parse(fs.readFileSync(fileOf(dir, sha), "utf8")) as Record<string, unknown>;
+      record.checklist_version = held;
+      fs.writeFileSync(fileOf(dir, sha), JSON.stringify(record));
+      const v = sl.checkLook(dir, sha);
+      expect(v).toEqual({ state: "stale", oldSchema: false, judged: sl.LOOK_CHECKLIST_VERSION, recordVersion: held });
+      const r = sl.lookRefusal("still", "ab".repeat(32), v);
+      expect(r?.code).toBe("look-stale");
+      expect(r?.message).toBe(
+        `look-stale still sha256=${"ab".repeat(32)}: its look record holds checklist version ${held}, this code holds ${sl.LOOK_CHECKLIST_VERSION}; ` +
+          "look at it again and ack it under the current lines",
+      );
+      expect(r?.message).not.toContain("has no checklist version");
+    });
+  }
 
   it("a hand record with yes on each line and a named person passes", () => {
     const dir = mkTmp();

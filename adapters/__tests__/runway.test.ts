@@ -2643,6 +2643,22 @@ describe("a69 look gate", () => {
     );
   });
 
+  it("8 a record with no checklist version (the field missing, or null) refuses look-stale and says so: 0 calls, 0 key reads, the spend record as it was", async () => {
+    const still = plainStill(mkTmp(), "first.png", FIRST);
+    for (const held of [undefined, null]) {
+      const look = mkTmp();
+      const file = handRecord(look, sha(FIRST), { checklist_version: held });
+      // an undefined value leaves the field out of the file
+      expect(fs.readFileSync(file, "utf8").includes("checklist_version")).toBe(held !== undefined);
+      const h = await live(still, { look });
+      await expectLookRefusal(h, "look-stale", sha(FIRST));
+      expect(h.r.err.trim()).toBe(
+        `look-stale still sha256=${sha(FIRST)}: its look record has no checklist version (field missing, blank or not a string), this code holds ${sl.LOOK_CHECKLIST_VERSION}; ` +
+          "look at it again and ack it under the current lines",
+      );
+    }
+  });
+
   it("8 one word of one line changed gives another version, and a record made under the old lines then refuses look-stale", async () => {
     const changed: readonly LookLine[] = sl.LOOK_LINES.map((l, i) => (i === 0 ? { ...l, text: l.text.replace("right", "left") } : l));
     const other = sl.checklistVersion(changed);

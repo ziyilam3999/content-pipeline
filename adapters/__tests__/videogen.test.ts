@@ -1881,6 +1881,20 @@ describe("a69 look gate", () => {
     await expectLookRefusal(await liveRun({ firstFrame: ff }, stale), "look-stale", sha(FRAME));
   });
 
+  it("7 a record with no checklist version (the field missing, or null) refuses look-stale and says so: 0 key reads, no lock, 0 calls, the spend record as it was", async () => {
+    const ff = plainImage(mkTmp(), "frame.png", FRAME);
+    for (const held of [undefined, null]) {
+      const look = mkTmp();
+      handRecord(look, sha(FRAME), { checklist_version: held });
+      const h = await liveRun({ firstFrame: ff }, look);
+      await expectLookRefusal(h, "look-stale", sha(FRAME));
+      expect(h.r.err.trim()).toBe(
+        `look-stale first-frame image frame.png sha256=${sha(FRAME)}: its look record has no checklist version (field missing, blank or not a string), this code holds ${sl.LOOK_CHECKLIST_VERSION}; ` +
+          "look at it again and ack it under the current lines",
+      );
+    }
+  });
+
   it("7 one of two refs unlooked: refuses still-not-looked naming that ref's sha256", async () => {
     const dir = mkTmp();
     const ff = writePng(dir, "frame.png", FRAME); // looked
