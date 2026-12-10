@@ -637,8 +637,10 @@ export function checkFilm(a: FilmCheckArgs): string[] {
   /**
    * The paid parents the edit records name, for the report. A clip whose edit way passes adds
    * its parents when its lists in the cut record equal the ones its records give. A clip whose
-   * edit way refuses adds the paid parents its records name, whatever the cut record holds: for
-   * edit-chain those of the first EDIT_CHAIN_MAX records on a path alone, as a fourth is not read.
+   * edit way refuses adds the paid parents of the records that pass the record checks, whatever
+   * the cut record holds: a record refused edit-record-bad adds none of the parents it names
+   * and neither do the records past it on its path; for edit-chain those of the first
+   * EDIT_CHAIN_MAX records on a path alone, as a fourth is not read.
    */
   const editHashes: string[] = [];
   lines.push(
@@ -659,8 +661,8 @@ export function checkFilm(a: FilmCheckArgs): string[] {
         if (origin.state === "refused") {
           // film:check folds the spend faults into not-in-spend, with the hash of the clip or of the parent at fault
           f.push(origin.code === "not-in-spend" ? `clip ${n} not-in-spend sha256=${origin.at.slice(0, 12)}` : `${at} ${origin.code} ${origin.detail}`);
-          // the lists of the cut record are not compared on a refused way: the paid parents of the records read
-          // count for the report, those of the first EDIT_CHAIN_MAX on a path at most
+          // the lists of the cut record are not compared on a refused way: the paid parents of the records
+          // that pass the record checks count for the report, those of the first EDIT_CHAIN_MAX on a path at most
           editHashes.push(...origin.parents);
           continue;
         }

@@ -1143,6 +1143,15 @@ describe("[8] film:check", () => {
     expect(outLines(c)).toContain("spend-report clips paid=3 reached=3 not-reached=0 not-reached usd=0 clips usd=0.45 other usd=0");
   });
 
+  ffTest("[8] the two-shot cut with clip_bottom_parents removed from beat 2: FAIL spend clip 2 bottom edit-parents-differ, the line naming the shot", () => {
+    const dir = cloneCut(TWO_SHOT_OUT);
+    editRecordOf(dir, (rec) => void delete rec.beats[1].clip_bottom_parents);
+    const r = runCheck(checkArgv(TS, dir));
+    expect([r.code, r.err]).toEqual([1, ""]);
+    expect(spendFails(r)).toEqual([`FAIL spend clip 2 bottom edit-parents-differ record= edits=${ascending(shaOf(TS, "clip-p1"), shaOf(TS, "clip-p2")).map(short).join(",")}`]);
+    expect(outLines(r)).not.toContain("PASS film-check");
+  });
+
   ffTest("[8] the outcome line of P2 removed from the spend file: FAIL spend clip 2 not-in-spend with the hash of P2, and the report shows reached=2 not-reached=1", () => {
     const lines = withLedger(X, jsonl(X.ledger).filter((l) => !(l.kind === "outcome" && l.file_sha256 === P2())), () => {
       const r = runCheck(checkArgv(X, OUT));
@@ -1199,8 +1208,42 @@ describe("[8] film:check", () => {
     expect(outLines(r)).not.toContain("PASS film-check");
   });
 
+  ffTest("[8] a record of E with a key the schema does not hold: FAIL spend clip 2 edit-record-bad, and the paid parents it names, P1 and P2, are not reached", () => {
+    // the refused record adds none of the parents it names: only P3, by its own frames, is reached
+    const r = runCheck(checkArgv(X, OUT, { edits: changeEdit(X, E(), (e) => void (e.tool = "ffmpeg")) }));
+    expect([r.code, r.err]).toEqual([1, ""]);
+    expect(outLines(r)).toEqual([
+      "PASS shape",
+      "PASS beats",
+      "PASS picture",
+      "PASS flicker 3",
+      `FAIL spend clip 2 edit-record-bad ${E()}.clipedit.json: it holds the key "tool", which the schema does not hold`,
+      "spend-report clips paid=3 reached=1 not-reached=2 not-reached usd=0.3 clips usd=0.45 other usd=0",
+      `spend-item attempt=${A1()} usd=0.15 reached=no`,
+      `spend-item attempt=${A2()} usd=0.15 reached=no`,
+    ]);
+  });
+
+  test("[8] the records past a record refused edit-record-bad on its path are not read: the answer of the edit way holds no parent", () => {
+    // the path: F, then A, whose record holds a key the schema does not hold and names B and the paid clip Q, then B, whose record names the paid clip P
+    const [f, a, b, q, p] = ["played", "refused", "past the refused record", "a paid parent of the refused record", "a paid parent past the refused record"].map((k) => sha(`a made-up clip ${k}`));
+    /** The text of a record of the edited clip `at`, with one trim step and the keys `extra` adds. */
+    const text = (at: string, parents: string[], extra: Any = {}): string => `${JSON.stringify({ ...editRecord(at, parents, [{ kind: "trim", of: parents[0] }]), ...extra }, null, 2)}\n`;
+    const dir = tmp("edits");
+    const chain: [string, string[], Any][] = [
+      [f, [a], {}],
+      [a, [b, q], { tool: "ffmpeg" }],
+      [b, [p], {}],
+    ];
+    for (const [at, parents, extra] of chain) fs.writeFileSync(path.join(dir, `${at}.clipedit.json`), text(at, parents, extra));
+    const paid = [q, p];
+    const origin = filmCut.clipOrigin({ id: "clip-f", sha256: f, edits: dir, state: (s) => (paid.includes(s) ? "ok" : "not-in-spend"), unpaid: () => ({ code: "edit-parent", detail: "" }) });
+    // the fault is about A: Q, which the record of A names, and P, which the record of B past it names, are left out
+    expect(origin).toMatchObject({ state: "refused", code: "edit-record-bad", at: a, parents: [] });
+  });
+
   ffTest("[8] a refused edit way: clip_parents removed from beat 2 and a step of the record of E that holds cost_usd 0 fails the clip with edit-step-not-free, and the paid parents the records name still count, with no edit-parents-differ line", () => {
-    // the lists of the cut record are not compared on a refused way: P1 and P2 count whatever beat 2 holds
+    // the lists of the cut record are not compared on a refused way: the record passes the record checks, so P1 and P2 count whatever beat 2 holds
     const r = onEdited((rec) => void delete rec.beats[1].clip_parents, { edits: changeEdit(X, E(), (e) => void (e.steps[0].cost_usd = 0)) });
     expect([r.code, r.err]).toEqual([1, ""]);
     expect(spendFails(r)).toEqual([`FAIL spend clip 2 edit-step-not-free clip clip-e sha256=${E()} step 1 holds the key cost_usd, which speaks of a paid call`]);
@@ -1311,10 +1354,18 @@ describe("[10] the docs and the usual checks", () => {
     // the folder of --clip-edits is an input: a folder that is not real refuses
     expect(doc).toContain("| `edit-record-bad` | a `--clip-edits` that is missing, a file or a symlink");
     expect(doc).toContain("else `edit-record-bad`");
+    // the sentences with their line breaks folded
+    const flat = doc.replace(/\s+/g, " ");
     // the report counts the parents of a refused edit way whatever the cut record holds, as the code does
-    for (const sentence of ["the lists are not compared", "count whatever the cut record holds"]) expect(doc).toContain(sentence);
-    // and for edit-chain only those of the first 3 records on a path: a fourth record is not read
-    expect(doc).toMatch(/A record past the\s+first 3 on a path is not read \(`edit-chain` names that fault\), so for `edit-chain` only the\s+paid parents of the first 3 records on a path count\./);
+    for (const sentence of ["the lists are not compared", "count whatever the cut record holds"]) expect(flat).toContain(sentence);
+    // for edit-chain only those of the first 3 records on a path: a fourth record is not read
+    expect(flat).toContain("A record past the first 3 on a path is not read (`edit-chain` names that fault), so for `edit-chain` only the paid parents of the first 3 records on a path count.");
+    // a record refused edit-record-bad adds none of its parents: the collect pass of the edit way returns on it
+    for (const sentence of ["the paid parents of the records that pass the record checks count whatever the cut record holds", "A record refused `edit-record-bad` adds none of the parents it names, and neither do the records past it on its path."]) {
+      expect(flat).toContain(sentence);
+    }
+    // on a two-shot beat the edit-parents-differ line names the shot
+    expect(flat).toContain("`FAIL spend clip <n> bottom edit-parents-differ ...`");
   });
 
   test("[10] the header of tools/filmCut.ts and of tools/filmCheck.ts each name --clip-edits once", () => {

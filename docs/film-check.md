@@ -152,7 +152,7 @@ each clip beat, and of each two-shot beat its `clip_sha256` (the top clip) and i
 | `FAIL spend total usd=<x> cap usd=<cap>` | the total is above the cap, by one micro-USD or more |
 | `FAIL spend clip <n> not-in-spend sha256=<first 12 hex>` | a clip of beat `n` (`inputs.clip_sha256` of a clip beat, or `clip_sha256` or `clip_bottom_sha256` of a two-shot beat) is on no line of kind `outcome`, status `ok` and a service of the AI video group, in the spec's spend file or in an extra `--spend` file, and the edit way does not take it; or a paid parent of an edited clip is on no such line. One line per clip that is not found |
 | `FAIL spend clip <n> edit-record-bad ...` | the edit way of the clip of beat `n` refuses with a code word of `film:cut` (`edit-record-bad`, `edit-step-not-free`, `edit-chain`; `docs/film-cut.md`); on a two-shot beat the line names the shot: `FAIL spend clip <n> top ...` or `FAIL spend clip <n> bottom ...` |
-| `FAIL spend clip <n> edit-parents-differ record=<12 hex,...> edits=<12 hex,...>` | the `clip_parents` (or `clip_bottom_parents`) of beat `n` is not the list the edit records give: it holds other sha256s, it was removed, or it was added by hand to a beat whose clip is a paid clip; `record` is the list of the cut record and `edits` the list of the edit records (empty prints as nothing) |
+| `FAIL spend clip <n> edit-parents-differ record=<12 hex,...> edits=<12 hex,...>` | the `clip_parents` (or `clip_bottom_parents`) of beat `n` is not the list the edit records give: it holds other sha256s, it was removed, or it was added by hand to a beat whose clip is a paid clip; `record` is the list of the cut record and `edits` the list of the edit records (empty prints as nothing); on a two-shot beat the line names the shot after the beat number: `FAIL spend clip <n> top edit-parents-differ ...` or `FAIL spend clip <n> bottom edit-parents-differ ...` |
 
 A hash found only on a line of status `failed`, only on a line of a service outside the AI video
 group (a still of `gemini-image`), or only on an attempt line is not in the spend. `film:cut`
@@ -191,11 +191,13 @@ After the parts come the report lines. They change no exit code.
   - When it passes, the parents count when the lists of the cut record (`clip_parents`,
     `clip_bottom_parents`) are the ones the edit records give; when they differ, the clip fails
     with `edit-parents-differ` and its parents add none.
-  - When it refuses (`edit-record-bad`, `edit-step-not-free`, `edit-chain`), the paid parents its
-    records name count whatever the cut record holds: their `reached=edit` lines stand next to
-    the FAIL line of the clip, and no `edit-parents-differ` line is printed. A record past the
-    first 3 on a path is not read (`edit-chain` names that fault), so for `edit-chain` only the
-    paid parents of the first 3 records on a path count.
+  - When it refuses (`edit-record-bad`, `edit-step-not-free`, `edit-chain`), the paid parents
+    of the records that pass the record checks count whatever the cut record holds: their
+    `reached=edit` lines stand next to the FAIL line of the clip, and no `edit-parents-differ`
+    line is printed. A record refused `edit-record-bad` adds none of the parents it names, and
+    neither do the records past it on its path. A record past the first 3 on a path is not read
+    (`edit-chain` names that fault), so for `edit-chain` only the paid parents of the first 3
+    records on a path count.
   - A parent that is on no ok clip outcome line is not reached, and the other paid parents the
     records name still count.
 
