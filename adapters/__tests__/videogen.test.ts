@@ -1950,10 +1950,18 @@ describe("a69 look gate", () => {
     fs.writeFileSync(file, JSON.stringify(a69));
     const h = await liveRun({ firstFrame: ff }, old);
     await expectLookRefusal(h, "look-stale", sha(FRAME));
-    expect(h.r.err).toContain(six);
+    // the old schema makes the record stale: the detail names the schema and no version
+    expect(h.r.err.trim()).toBe(
+      `look-stale first-frame image frame.png sha256=${sha(FRAME)}: its look record is of the old schema still-look/1, this code reads still-look/2; look at it again and ack it under the current lines`,
+    );
+    expect(h.r.err).not.toContain(six);
     const sixUnderTwo = mkTmp();
     handRecord(sixUnderTwo, sha(FRAME), { checklist_version: six });
-    await expectLookRefusal(await liveRun({ firstFrame: ff }, sixUnderTwo), "look-stale", sha(FRAME));
+    const h2 = await liveRun({ firstFrame: ff }, sixUnderTwo);
+    await expectLookRefusal(h2, "look-stale", sha(FRAME));
+    expect(h2.r.err.trim()).toBe(
+      `look-stale first-frame image frame.png sha256=${sha(FRAME)}: its look record holds checklist version ${six}, this code holds ${sl.LOOK_CHECKLIST_VERSION}; look at it again and ack it under the current lines`,
+    );
     // the record of the current lines passes as before
     const now = mkTmp();
     handRecord(now, sha(FRAME), {});

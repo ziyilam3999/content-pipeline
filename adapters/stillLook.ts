@@ -235,17 +235,18 @@ export function recordPasses(raw: unknown, lines: readonly LookLine[] = LOOK_LIN
 export type LookVerdict =
   | { state: "ok"; version: string }
   | { state: "missing" }
-  | { state: "stale"; recordVersion: string };
+  | { state: "stale"; oldSchema: boolean; judged: string; recordVersion: string };
 
 /** The verdict on one parsed record file of the still `sha`. */
 function judgeRecord(o: Json, sha: string, lines: readonly LookLine[]): LookVerdict {
   if (o.still_sha256 !== sha) return { state: "missing" };
-  if (o.schema === LOOK_SCHEMA_OLD) return { state: "stale", recordVersion: asStr(o.checklist_version) ?? LOOK_SCHEMA_OLD };
+  const judged = checklistVersion(lines);
+  // the schema makes a record of the six lines stale: its version field says nothing here
+  if (o.schema === LOOK_SCHEMA_OLD) return { state: "stale", oldSchema: true, judged, recordVersion: asStr(o.checklist_version) ?? LOOK_SCHEMA_OLD };
   if (o.schema !== LOOK_SCHEMA) return { state: "missing" };
-  const version = checklistVersion(lines);
-  if (o.checklist_version !== version) return { state: "stale", recordVersion: String(o.checklist_version) };
+  if (o.checklist_version !== judged) return { state: "stale", oldSchema: false, judged, recordVersion: String(o.checklist_version) };
   if (recordPasses(o, lines) !== null) return { state: "missing" };
-  return { state: "ok", version };
+  return { state: "ok", version: judged };
 }
 
 /**
@@ -275,11 +276,11 @@ export function checkLook(lookDir: string | undefined, sha: string, lines: reado
 export function lookRefusal(what: string, sha: string, v: LookVerdict): Refusal | null {
   if (v.state === "ok") return null;
   if (v.state === "stale") {
-    return new Refusal(
-      "look-stale",
-      `${what} sha256=${sha}: its look record holds checklist version ${v.recordVersion}, this code holds ${LOOK_CHECKLIST_VERSION}; ` +
-        "look at it again and ack it under the current lines",
-    );
+    // the detail says what made the record stale: its schema, or its version against the one judged
+    const why = v.oldSchema
+      ? `is of the old schema ${LOOK_SCHEMA_OLD}, this code reads ${LOOK_SCHEMA}`
+      : `holds checklist version ${v.recordVersion}, this code holds ${v.judged}`;
+    return new Refusal("look-stale", `${what} sha256=${sha}: its look record ${why}; look at it again and ack it under the current lines`);
   }
   return new Refusal(
     "still-not-looked",
