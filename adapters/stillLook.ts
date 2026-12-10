@@ -235,7 +235,8 @@ export function recordPasses(raw: unknown, lines: readonly LookLine[] = LOOK_LIN
 export type LookVerdict =
   | { state: "ok"; version: string }
   | { state: "missing" }
-  | { state: "stale"; oldSchema: boolean; judged: string; recordVersion: string };
+  // recordVersion: null when the record has no readable checklist version (the field is missing, blank or not a string)
+  | { state: "stale"; oldSchema: boolean; judged: string; recordVersion: string | null };
 
 /** The verdict on one parsed record file of the still `sha`. */
 function judgeRecord(o: Json, sha: string, lines: readonly LookLine[]): LookVerdict {
@@ -244,7 +245,10 @@ function judgeRecord(o: Json, sha: string, lines: readonly LookLine[]): LookVerd
   // the schema makes a record of the six lines stale: its version field says nothing here
   if (o.schema === LOOK_SCHEMA_OLD) return { state: "stale", oldSchema: true, judged, recordVersion: asStr(o.checklist_version) ?? LOOK_SCHEMA_OLD };
   if (o.schema !== LOOK_SCHEMA) return { state: "missing" };
-  if (o.checklist_version !== judged) return { state: "stale", oldSchema: false, judged, recordVersion: String(o.checklist_version) };
+  // read by type, not by text: the strings "undefined" or "5" are versions of their own
+  const held = asStr(o.checklist_version);
+  const recordVersion = held !== undefined && held.trim() !== "" ? held : null;
+  if (recordVersion !== judged) return { state: "stale", oldSchema: false, judged, recordVersion };
   if (recordPasses(o, lines) !== null) return { state: "missing" };
   return { state: "ok", version: judged };
 }
@@ -252,8 +256,9 @@ function judgeRecord(o: Json, sha: string, lines: readonly LookLine[]): LookVerd
 /**
  * Read the look record of one still sha256 in the look folder and judge it by content.
  * missing: no --look folder, no record file, a record of another schema or still, or one
- * whose content does not pass. stale: a record of the six lines (still-look/1) or of
- * another checklist version.
+ * whose content does not pass. stale: a record of the six lines (still-look/1), or of
+ * another checklist version, or with none that can be read (the field missing, blank or
+ * not a string).
  */
 export function checkLook(lookDir: string | undefined, sha: string, lines: readonly LookLine[] = LOOK_LINES): LookVerdict {
   if (lookDir === undefined) return { state: "missing" };
@@ -276,10 +281,12 @@ export function checkLook(lookDir: string | undefined, sha: string, lines: reado
 export function lookRefusal(what: string, sha: string, v: LookVerdict): Refusal | null {
   if (v.state === "ok") return null;
   if (v.state === "stale") {
-    // the detail says what made the record stale: its schema, or its version against the one judged
+    // the detail says what made the record stale: its schema, a missing version field, or its version against the one judged
     const why = v.oldSchema
       ? `is of the old schema ${LOOK_SCHEMA_OLD}, this code reads ${LOOK_SCHEMA}`
-      : `holds checklist version ${v.recordVersion}, this code holds ${v.judged}`;
+      : v.recordVersion === null
+        ? `has no checklist version (field missing, blank or not a string), this code holds ${v.judged}`
+        : `holds checklist version ${v.recordVersion}, this code holds ${v.judged}`;
     return new Refusal("look-stale", `${what} sha256=${sha}: its look record ${why}; look at it again and ack it under the current lines`);
   }
   return new Refusal(
