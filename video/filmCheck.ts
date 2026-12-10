@@ -8,9 +8,10 @@
  * verify of film:cut), flicker (rule 1 of film:screens on the frames of each screen beat, in
  * the window the spec gives the beat), spend (the total of the spec's spend file under its
  * cap, and the clip of each clip beat, and of each two-shot beat, on an outcome line of status
- * ok). Then the spend report, which changes no exit code: the paid clips that reached the film
- * and those that did not. A two-shot beat plays two clips, a top one and a bottom one, and each
- * counts as a clip of the cut.
+ * ok), each paid parent of a clip that is a free edit of paid clips on an outcome line of status
+ * ok too. Then the spend report, which changes no exit code: the paid clips that reached the film
+ * by their own frames, those that reached it by an edit record, and those that did not. A
+ * two-shot beat plays two clips, a top one and a bottom one, and each counts as a clip of the cut.
  *
  * The command reads files and runs the local ffmpeg and the bundled ffprobe. It makes no paid
  * call, no network request, reads no key and writes no file. docs/film-check.md holds the
@@ -25,14 +26,14 @@ import { Refusal, SERVICE_CAP_GROUPS, readLedgerTotal, usdToMicro } from "../ada
 import * as contactSheet from "./contactSheet";
 import { readSpend } from "./clipEdit";
 import { resolveProbeTool } from "./clipIntake";
-import { readCutRecord, verifyCut, type BeatKind, type CutRecord } from "./filmCut";
+import { checkEditFolder, readCutRecord, verifyCut, clipOrigin, type BeatKind, type CutRecord, type SpendState } from "./filmCut";
 import { STRIP_H, flickerFaults, stepFrames } from "./filmScreens";
 import { checkFilmSpec } from "./filmSpec";
 
 // ── constants and small helpers ──────────────────────────────────────────────────────────
 
 export const PASS_LINE = "PASS film-check";
-export const USAGE = "usage film:check --spec <file> --film <mp4> --cut <dir> [--spend <file>]...";
+export const USAGE = "usage film:check --spec <file> --film <mp4> --cut <dir> [--spend <file>]... [--clip-edits <dir>]";
 
 type Json = Record<string, unknown>;
 /** One line of a spend file, as JSON read it. */
@@ -340,10 +341,12 @@ function part(name: string, pass: string, fn: () => string[]): string[] {
  * line holds sent.media_type "audio"). Its cost is the sum of cost_usd over the lines of that
  * attempt_id. It reached the film when one of its lines is a clip outcome whose file_sha256 is
  * a clip of a beat of the cut: `clip_sha256` of a clip beat or of a two-shot beat, or
- * `clip_bottom_sha256` of a two-shot beat. `clips usd` is the sum of the paid clips' costs and
- * `other usd` the total less that sum.
+ * `clip_bottom_sha256` of a two-shot beat. A paid clip no beat plays reached it by an edit
+ * record when a clip outcome of its lines holds the sha256 of a paid parent in `editHashes`: it
+ * counts in `reached` and prints `reached=edit`. `clips usd` is the sum of the paid clips' costs
+ * and `other usd` the total less that sum.
  */
-export function spendReport(spend: Spend, clipHashes: readonly string[]): string[] {
+export function spendReport(spend: Spend, clipHashes: readonly string[], editHashes: readonly string[] = []): string[] {
   // the lines of the spec's spend file by attempt_id, in the order of each first line
   const order: string[] = [];
   const byId = new Map<string, Line[]>();
@@ -376,16 +379,22 @@ export function spendReport(spend: Spend, clipHashes: readonly string[]): string
     const micro = (byId.get(id) as Line[]).reduce((s, l) => s + usdToMicro(l.cost_usd as number), 0);
     clipsMicro += micro;
     const sha256 = clipOf(id);
+    // no beat plays this paid clip: it may be a paid parent of an edited clip the cut plays
+    const viaEdit = sha256 === null ? (byId.get(id) as Line[]).find((line) => isClipOutcome(line) && editHashes.includes(line.file_sha256 as string)) : undefined;
     if (sha256 !== null) {
       reached++;
       reachedHashes.add(sha256);
+    } else if (viaEdit !== undefined) {
+      reached++;
+      reachedHashes.add(viaEdit.file_sha256 as string);
+      items.push(`spend-item attempt=${id} reached=edit`);
     } else {
       lostMicro += micro;
       items.push(`spend-item attempt=${id} usd=${usdText(micro)} reached=no`);
     }
   }
-  // a clip of the cut that no paid clip of the spec's spend file reached, on a clip outcome of an extra file only
-  for (const sha256 of [...new Set(clipHashes)]) {
+  // a clip of the cut, or a paid parent of an edited clip, that no paid clip of the spec's spend file reached, on a clip outcome of an extra file only
+  for (const sha256 of [...new Set([...clipHashes, ...editHashes])]) {
     if (!reachedHashes.has(sha256) && spend.extra.some((l) => isClipOutcome(l) && l.file_sha256 === sha256)) items.push(`spend-item sha256=${sha256.slice(0, 12)} reused=yes`);
   }
   return [
@@ -408,9 +417,11 @@ export interface FilmCheckArgs {
   cut: string;
   /** The extra JSON-lines files of the spend record; the spec names its own. */
   spend?: string[];
+  /** The folder of the edit records (clip-free-edit/1) of the clips that are free edits of paid clips. */
+  clipEdits?: string;
 }
 
-const FLAGS = ["--spec", "--film", "--cut", "--spend"] as const;
+const FLAGS = ["--spec", "--film", "--cut", "--spend", "--clip-edits"] as const;
 const REQUIRED = ["--spec", "--film", "--cut"] as const;
 
 /** The arguments of the check; a fault of the command line refuses with usage. */
@@ -432,6 +443,7 @@ export function parseFilmCheckArgs(argv: string[]): FilmCheckArgs {
   }
   const a: FilmCheckArgs = { spec: vals["--spec"], film: vals["--film"], cut: vals["--cut"] };
   if (spend.length > 0) a.spend = spend;
+  if (vals["--clip-edits"] !== undefined) a.clipEdits = vals["--clip-edits"];
   return a;
 }
 
@@ -444,6 +456,8 @@ export function checkFilm(a: FilmCheckArgs): string[] {
   const spec = loadSpec(a.spec);
   const rec = loadCut(a.cut);
   const spend = loadSpend(spec, a.spend ?? []);
+  // a given --clip-edits names a real folder, whether or not a clip of the cut needs the edit way
+  if (a.clipEdits !== undefined) checkEditFolder(a.clipEdits);
   const ffmpeg = systemFfmpeg();
   const film = readFilm(ffmpeg, a.film);
   const specSha = contactSheet.sha256File(a.spec);
@@ -598,25 +612,70 @@ export function checkFilm(a: FilmCheckArgs): string[] {
     start += whole(frames);
   }
 
-  // spend: the total of the spec's spend file under its cap, then each clip of a clip beat and of a two-shot beat on an outcome line of status ok
-  /** The clip beats and the two-shot beats of the record, with each clip they play: [beat number, sha256 of the clip]. */
-  const paidBeats = rec.beats.flatMap((b): [number, string][] => (b.kind === "two-shot" ? [[b.n, b.inputs.clip_sha256], [b.n, b.inputs.clip_bottom_sha256]] : b.kind === "clip" ? [[b.n, b.inputs.clip_sha256]] : []));
-  const clipHashes = paidBeats.map(([, sha256]) => sha256);
+  // spend: the total of the spec's spend file under its cap, then each clip of a clip beat and of a two-shot beat on an outcome line of status ok, and each paid parent of an edited clip
+  /** Each clip the record plays: [beat number, clips[] id, sha256, the list of paid parents the record holds for it, the shot of a two-shot beat]. */
+  const played = rec.beats.flatMap((b): [number, string, string, string[] | undefined, "top" | "bottom" | undefined][] =>
+    b.kind === "two-shot"
+      ? [
+          [b.n, b.source as string, b.inputs.clip_sha256, b.clip_parents, "top"],
+          [b.n, b.source_bottom as string, b.inputs.clip_bottom_sha256, b.clip_bottom_parents, "bottom"],
+        ]
+      : b.kind === "clip"
+        ? [[b.n, b.source as string, b.inputs.clip_sha256, b.clip_parents, undefined]]
+        : [],
+  );
+  const clipHashes = played.map(([, , sha256]) => sha256);
   const all = [...spend.own, ...spend.extra];
   const totalLine = `total usd=${usdText(spend.total)} cap usd=${usdText(spec.capMicro)}`;
+  const short = (list: readonly string[]): string => list.map((s) => s.slice(0, 12)).join(",");
+  /** The state of a sha256 among the spend lines, as film:cut reads it. */
+  const stateOf = (sha256: string): SpendState => {
+    const ok = all.filter((l) => l.kind === "outcome" && l.status === "ok" && l.file_sha256 === sha256);
+    if (ok.length === 0) return "not-in-spend";
+    return ok.some((l) => isVideoService(l.service)) ? "ok" : "spend-not-video";
+  };
+  /**
+   * The paid parents the edit records name, for the report. A clip whose edit way passes adds
+   * its parents when its lists in the cut record equal the ones its records give. A clip whose
+   * edit way refuses adds the paid parents of the records that pass the record checks, whatever
+   * the cut record holds: a record refused edit-record-bad adds none of the parents it names
+   * and neither do the records past it on its path; for edit-chain those of the first
+   * EDIT_CHAIN_MAX records on a path alone, as a fourth is not read.
+   */
+  const editHashes: string[] = [];
   lines.push(
     ...part("spend", `spend ${totalLine}`, () => {
       const f: string[] = [];
       if (spend.total > spec.capMicro) f.push(totalLine);
-      for (const [n, sha256] of paidBeats) {
-        if (!all.some((l) => isClipOutcome(l) && l.file_sha256 === sha256)) f.push(`clip ${n} not-in-spend sha256=${sha256.slice(0, 12)}`);
+      for (const [n, id, sha256, held, shot] of played) {
+        const at = `clip ${n}${shot === undefined ? "" : ` ${shot}`}`;
+        const state = stateOf(sha256);
+        if (state !== "not-in-spend") {
+          // a paid clip: its beat holds no list of parents
+          if (state === "spend-not-video") f.push(`clip ${n} not-in-spend sha256=${sha256.slice(0, 12)}`);
+          if (held !== undefined) f.push(`${at} edit-parents-differ record=${short(held)} edits=`);
+          continue;
+        }
+        // a clip on no ok outcome line: the edit records, read again with the option of the build
+        const origin = clipOrigin({ id, sha256, edits: a.clipEdits, state: stateOf, unpaid: () => ({ code: "not-in-spend", detail: "" }) });
+        if (origin.state === "refused") {
+          // film:check folds the spend faults into not-in-spend, with the hash of the clip or of the parent at fault
+          f.push(origin.code === "not-in-spend" ? `clip ${n} not-in-spend sha256=${origin.at.slice(0, 12)}` : `${at} ${origin.code} ${origin.detail}`);
+          // the lists of the cut record are not compared on a refused way: the paid parents of the records
+          // that pass the record checks count for the report, those of the first EDIT_CHAIN_MAX on a path at most
+          editHashes.push(...origin.parents);
+          continue;
+        }
+        const edits = origin.parents;
+        if ((held ?? []).join(",") !== edits.join(",")) f.push(`${at} edit-parents-differ record=${short(held ?? [])} edits=${short(edits)}`);
+        else editHashes.push(...edits);
       }
       return f;
     }),
   );
 
   // the report changes no exit code
-  lines.push(...spendReport(spend, clipHashes));
+  lines.push(...spendReport(spend, clipHashes, editHashes));
   return lines;
 }
 

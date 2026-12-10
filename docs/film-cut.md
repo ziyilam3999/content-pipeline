@@ -11,9 +11,9 @@ and no network request, they read no key, and they write no spend file. No mp4 l
 
 ## The three verbs
 
-    npm run film:cut -- build --spec <file> --clips <dir> --screens <dir> --out <dir> [--spend <file>]... [--clip-look <dir>] [--captions <dir>] [--card-logo <png>] [--watermark <png>]
+    npm run film:cut -- build --spec <file> --clips <dir> --screens <dir> --out <dir> [--spend <file>]... [--clip-look <dir>] [--captions <dir>] [--card-logo <png>] [--watermark <png>] [--clip-edits <dir>]
     npm run film:cut -- verify --cut <dir>
-    npm run film:cut -- recut --spec <file> --from <cut dir> --beats <n,n,..> --out <new dir> [--spend <file>]... [--clip-look <dir>] [--captions <dir>] [--card-logo <png>] [--watermark <png>]
+    npm run film:cut -- recut --spec <file> --from <cut dir> --beats <n,n,..> --out <new dir> [--spend <file>]... [--clip-look <dir>] [--captions <dir>] [--card-logo <png>] [--watermark <png>] [--clip-edits <dir>]
 
 build and recut take the same input flags:
 
@@ -30,6 +30,8 @@ build and recut take the same input flags:
   filter, so a caption is a PNG made outside the repo.
 - `--card-logo <png>`: the logo of each card beat.
 - `--watermark <png>`: the pill of each clip, two-shot or card beat with `watermark: true`.
+- `--clip-edits <dir>`: the folder of the edit records (`clip-free-edit/1`) of the clips that
+  are free edits of paid clips (The edit way, below). When given, it has to be a real folder.
 
 verify takes `--cut <dir>`, the `--out` of a build or a recut. recut also takes `--from <cut dir>`
 (the cut whose other segments are kept) and `--beats <n,n,..>` (the beats to build again), and
@@ -157,6 +159,78 @@ film-spec/1 holds no attempt id, so the rule reads by the sha256 of the clip fil
 2. **The clip look.** The record of that sha256 in `--clip-look` passes: the one verdict of
    `video/clipLook.ts` that clip:edit asks for (`clip-not-looked`, `clip-look-stale`).
 
+### The edit way
+
+A free edit of paid clips (a clip reversed and joined after another one by the local ffmpeg) is
+a new file, so it sits on no spend line, and rule 1 refuses it (`not-in-spend`). A spend line
+written by hand for it is not the way: the spend file records paid calls only. The way in is an
+edit record per edited clip, and it is tried only for a clip whose sha256 has no outcome line
+of status ok in the `--spend` files. A clip with one is held to the two rules above as it stands,
+and its beat holds no parent list, whatever lies in `--clip-edits`.
+
+**The record file.** `--clip-edits` holds one file per edited clip, named
+`<sha256 of the edited clip>.clipedit.json`:
+
+- `schema`: `clip-free-edit/1`.
+- `clip_sha256`: the sha256 of the edited clip, the one its file name carries.
+- `parents`: the sha256 of one or more clips the edit was made from, each once, none the edited
+  clip itself.
+- `steps`: one or more steps, each with a `kind` of this closed list: reverse, trim, join, speed,
+  scale, fps, pad, hold. A step may hold four more keys: `of` (the sha256 of the clip it acts
+  on), `from` and `to` (two seconds), and `note` (a string). A step that holds a `service`,
+  `attempt_id` or `cost_usd` key, of any value, is not free (`edit-step-not-free`), and a key of
+  another name refuses `edit-record-bad`.
+- `by`: who made the edit, a non-empty string, as the look record has `by`.
+
+A record is read on content, and only when a clip needs it: a broken record of a clip no beat
+plays and no chain reaches is not read. The folder of `--clip-edits` is read when the option is
+given, whether or not a clip needs the edit way: a folder that is missing, a file or a symlink
+refuses `edit-record-bad`.
+
+**The parent rule.** Each parent passes the paid clip gate on its own sha256 as the clip of a
+clip beat does: an ok outcome line of a service of the AI video group in a `--spend` file, then a
+passing clip look record of that sha256. The look is kept for a parent too, so each paid frame
+the film shows came from a clip a person looked at. A parent whose own look fails on a fault the
+edit cut out passes by a waiver with a reason, which `clip:look ack` writes
+(`--waive <line id> --reason <text>`). The edited clip the beat plays has a passing clip look of
+its own sha256: the looks of its parents do not stand for it.
+
+**The chain rule.** A parent with no ok outcome line may itself be an edited clip with a record
+of its own; no look is asked of an edited clip that no beat plays. At most 3 edit records lie
+between the clip a beat plays and a paid clip; a fourth refuses (`edit-chain`), and so does a
+record that reaches a clip already read on its path.
+
+The edit way holds for the top or the bottom clip of a two-shot beat as well, as the gate is one
+rule per clip.
+
+**The order of the code words for one clip.** The walk goes record by record:
+
+1. The record of the clip: `edit-record-bad`, then `edit-step-not-free`.
+2. Its parents, in record order. A parent that is itself an edited clip is walked the same way
+   before the next parent (its record, then its parents). A parent already on the path refuses
+   `edit-chain` where the walk meets it, and so does a fourth record on the path. A paid parent
+   shows its spend line, then its look (`edit-parent`).
+3. The clip's own `clip-look-stale` or `clip-not-looked`.
+
+So in a chain `edit-parent` for an earlier parent comes before the fault of a later parent's
+record.
+
+**The clips[] entry of an edited clip.** An edited clip is a clips[] entry of the spec the way a
+reused clip is: it names the cars, the people and the place of its parents, since the lines of
+its look record come from that entry; its `price_usd` is 0. Under `--tryout-plan` it gives
+`plan-missing`, as a reused clip does.
+
+Known limits of the edit record:
+
+- The record is a statement by the person named in `by`. The tool does not replay the steps and
+  does not compare frames, so it does not prove that the clip came from the parents it names:
+  any file is let in by a record that names paid, looked clips. What guards the picture is the
+  clip look of the played clip.
+- `reached=edit` in the spend report of `film:check` rests on that statement too. A parent the
+  edit trimmed away, or whose frames lie past the frames the beat plays, counts.
+- A recut does not ask the edit way again for a beat that is not named, as it asks no clip rule
+  again there: the parent list of such a beat is carried from the old record.
+
 ## The record (film-cut/1)
 
 `<slug>.cut.json` holds no time stamp:
@@ -174,6 +248,12 @@ film-spec/1 holds no attempt id, so the rule reads by the sha256 of the clip fil
   applies: `clip_sha256`, `clip_bottom_sha256` (the bottom clip of a two-shot beat),
   `screen_sha256`, `caption_sha256`, `card_logo_sha256`, `watermark_sha256`), `segment`
   (`beat-<n>.mp4`, under `seg/`) and `segment_sha256`. The schema stays `film-cut/1`.
+- `clip_parents` (the edit way, above): the sha256 of each paid clip the clip of the beat is a
+  free edit of, ascending, each once. A beat whose clip is an edited clip holds this key and no
+  other beat does, so the record of a cut with no edited clip holds none. It sits on the beat
+  and not in `inputs`.
+- `clip_bottom_parents`: the same for the bottom clip of a two-shot beat; a two-shot beat whose
+  bottom clip is an edited clip holds it and no other beat does.
 - `picture`: `file` (`<slug>.picture.mp4`), `sha256` and `frames`.
 - A recut only: `recut_of` (the sha256 of the record file of the cut it was cut from) and
   `recut_beats` (the beats that were built again).
@@ -208,11 +288,13 @@ same film: slug, size, fps and the beat numbers in their order (`film-changed`).
 
 - A beat named in `--beats` is built again with each check of a build and the paid clip gate,
   also when nothing changed; on a two-shot beat the gate reads both its clips. A number the
-  spec does not hold refuses (`beat-unknown`).
+  spec does not hold refuses (`beat-unknown`). The edit way runs for a named beat too, with the
+  `--clip-edits` of the run.
 - A beat not named is kept byte for byte when its kind, seconds, frames, source, source_bottom,
   caption and watermark, and the sha256 of each of its input files read now from the input
   flags, equal the old record; else `beat-changed <n>`. The watermark is read normalized as the
   record writes it: false on a screen beat, whatever the spec holds there.
+- A beat not named keeps its `clip_parents` and `clip_bottom_parents` from the old record.
 - The new record holds `recut_of` and `recut_beats`. The `--from` folder is not touched.
 
 Known limit: the paid clip gate runs on the named beats alone. An unchanged clip beat is held to
@@ -237,7 +319,11 @@ the last check passes (and `.film-cut.part/` is removed on a fault).
 6. The files and their hashes: `clip-path`, `screen-path`, `clip-missing`, `screen-missing`,
    `caption-bad`, `card-logo-bad`, `watermark-bad`.
 7. The paid clip gate, per clip of a clip beat and of a two-shot beat: `spend-missing`,
-   `spend-unreadable`, `not-in-spend`, `spend-not-video`, `clip-not-looked`, `clip-look-stale`.
+   `spend-unreadable`, `not-in-spend`, `spend-not-video`, `clip-not-looked`, `clip-look-stale`;
+   then the edit way for a clip on no ok outcome line: `edit-record-bad`, `edit-step-not-free`,
+   `edit-chain`, `edit-parent`, and the clip's own `clip-look-stale` or `clip-not-looked`.
+   A given `--clip-edits` is read first, before the spend files and whether or not the spec holds
+   a clip beat: a folder that is not real refuses `edit-record-bad` there.
 8. ffmpeg and the probes: `ffmpeg-missing`, `clip-bad`, `clip-short`, `screen-shape`,
    `screen-long`, `screen-short`.
 9. The encode into `.film-cut.part/`, the read of the segments, the join, the frame compare, and
@@ -277,6 +363,10 @@ Each is the first word of a stderr line. `<n>` is a beat number, `<id>` an id.
 | `spend-not-video` | no such line has a service of the AI video group |
 | `clip-not-looked` | no passing clip look record for the sha256 of the clip in `--clip-look`, or no `--clip-look` at all |
 | `clip-look-stale` | the clip look record is of another checklist version, or of the four lines (`clip-look/1`) |
+| `edit-record-bad` | `--clip-edits` does not name a real folder (missing, a symlink or a file); a record that is not a plain file (a symlink), that cannot be read, that is not JSON, is of another schema than `clip-free-edit/1`, whose `clip_sha256` is not the sha256 of its file name, whose `parents` is empty, holds an entry that is not 64 hex, the edited clip itself or a parent named twice, whose `steps` is empty or holds a step with no kind or a key of another name, or whose `by` is not a non-empty string (`edit-record-bad <sha256>.clipedit.json: ...`) |
+| `edit-step-not-free` | a step of a kind outside the closed list, or one that holds a `service`, `attempt_id` or `cost_usd` key (`edit-step-not-free clip <id> sha256=<hex> step <k> ...`; steps are counted from 1) |
+| `edit-parent` | a parent of an edit record that shows no ok outcome line of a video service (`edit-parent clip <id> parent sha256=<hex> not-in-spend` or `... spend-not-video`) or no passing clip look (`... clip-not-looked` or `... clip-look-stale`) |
+| `edit-chain` | more than 3 edit records between the clip a beat plays and a paid clip, or a record that reaches a clip already read on its path (`edit-chain clip <id> sha256=<hex> ...`) |
 | `ffmpeg-missing` | no system ffmpeg on the machine |
 | `clip-bad` | a clip ffprobe cannot read as video of whole frames (a file of text bytes), or one turned by a display matrix; the bottom clip of a two-shot beat is named by its own id |
 | `clip-short` | a clip with fewer frames than its beat once its frames run at the film fps (`clip-short <source>` or `clip-short <source_bottom>`) |
@@ -289,7 +379,7 @@ Each is the first word of a stderr line. `<n>` is a beat number, `<id>` an id.
 | `seg-params` | a segment whose stream fields differ from the first segment's, a field the probe does not print, or a size or rate that is not the film's (`seg-params <n> <field>`) |
 | `encode-failed` | ffmpeg did not write a segment or the picture; a segment of another frame count than its beat; the picture does not decode to the frames of the segments; the staging folder is removed |
 | `mp4-bad` | a segment or the picture that ffmpeg cannot decode in verify |
-| `record-bad` | a cut folder without exactly one `*.cut.json`, one that is not JSON of the schema `film-cut/1`, a `segment` other than `beat-<n>.mp4` (one with `..`, a slash or a backslash), a `picture.file` other than `<slug>.picture.mp4`, a sha256 that is not 64 hex, a beat of 0 frames, a beat `n` used twice, an `inputs` list or a `start_frame` that does not match; a `two-shot` beat with no `source_bottom` id or with no `clip_bottom_sha256` among its `inputs`; a `source_bottom` on a beat of another kind |
+| `record-bad` | a cut folder without exactly one `*.cut.json`, one that is not JSON of the schema `film-cut/1`, a `segment` other than `beat-<n>.mp4` (one with `..`, a slash or a backslash), a `picture.file` other than `<slug>.picture.mp4`, a sha256 that is not 64 hex, a beat of 0 frames, a beat `n` used twice, an `inputs` list or a `start_frame` that does not match; a `two-shot` beat with no `source_bottom` id or with no `clip_bottom_sha256` among its `inputs`; a `source_bottom` on a beat of another kind; a `clip_parents` or a `clip_bottom_parents` that is empty or holds an entry that is not 64 hex, a `clip_parents` on a card or a screen beat, or a `clip_bottom_parents` on a beat that is no two-shot |
 | `from-changed` | a segment or the picture of `--from` whose sha256 is not the one in its record (`from-changed <name>`) |
 | `film-changed` | the spec of a recut is not the film of the old cut: slug, size, fps or the beat numbers in order |
 | `beat-unknown` | a number in `--beats` the spec does not hold (`beat-unknown <n>`) |
@@ -317,6 +407,13 @@ held last frame on a screen beat; a caption on a screen beat; a fade on a card; 
 (`tools/clipSound.ts` stays the mix step); drawing captions or the logo; the flicker test of the
 final film and the spend report (ticket a69-film-check); tying a clip to its spend line by
 attempt id; changes to clip:edit, clip:look, film:spec, film:screens or film:budget.
+
+Not in the edited-clip ticket: making the edit (clip:edit has no reverse step, and no command
+makes such an edit: the edit record is written beside the edit by whoever made it); a replay of
+the steps of a record; a frame compare of an edited clip with its parents; film:spec changes
+(an edited clip is a clips[] entry the way a reused clip is); clip:look and clip:edit changes
+(clip:edit does not know the edit record and takes an edited clip, which is on no spend line, as
+a recorded clip); sound.
 
 Not in the two-shot ticket: side-by-side (left and right) windows; windows of unequal height;
 more than two shots; a screen or a card in a window; a crop place other than the centre; a start

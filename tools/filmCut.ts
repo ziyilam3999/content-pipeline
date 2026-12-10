@@ -18,6 +18,8 @@
  *   --captions <dir> — the folder that holds <captions[] id>.png, each of the film size
  *   --card-logo <png> — the logo of each card beat
  *   --watermark <png> — the pill of each clip or card beat with watermark true
+ *   --clip-edits <dir> — the folder of the edit records (clip-free-edit/1) of the clips that are
+ *                        free edits of paid clips; when given, it has to be a real folder
  * Required by verify:
  *   --cut <dir> — the --out of a build or a recut
  * Required by recut alone:
