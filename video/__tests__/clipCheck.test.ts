@@ -12,7 +12,7 @@ import * as path from "path";
 import { buildGraph, runCli, type ClipEditSpec } from "../clipEdit";
 import { runCheckCli } from "../clipCheck";
 import * as clipLook from "../clipLook";
-import { checklistVersion } from "../clipLook";
+import { CLIP_CHECKLIST_VERSION, checklistVersion } from "../clipLook";
 import {
   OTHER_ATTEMPT,
   STILL_SERVICE,
@@ -855,6 +855,9 @@ describe("clip:edit check", () => {
     expect(r.code).toBe(2);
     expect(r.out).toBe("");
     expect(r.err.split("\n").filter((l) => l !== "")).toEqual([expect.stringMatching(/^clip-look-stale: source ai sha256=/)]);
+    // the record holds the current checklist version: the detail names the old schema, and no version
+    expect(r.err).toContain(`clip-look-stale: source ai sha256=${f.aiSha256}: its clip look record is of the old schema clip-look/1, this code reads clip-look/2; look at the clip again and ack it under the current lines\n`);
+    expect(r.err).not.toContain(CLIP_CHECKLIST_VERSION);
     expect(r.err).not.toContain("PASS");
     expect(list(f.outDir)).toEqual(before);
     // a record of the current lines under the old version of the four lines is stale the same way

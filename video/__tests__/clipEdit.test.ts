@@ -1553,7 +1553,10 @@ describe("clip:edit", () => {
     const raw = JSON.parse(fs.readFileSync(path.join(f.lookDir, `${f.aiSha256}.cliplook.json`), "utf8")) as Record<string, unknown>;
     expect(raw.schema).toBe("clip-look/1");
     expect(raw.checklist_version).toBe(four);
-    expectLookRefused(applyPaper(f, [spend], { look: f.lookDir }), f, before, "clip-look-stale", "ai", f.aiSha256);
+    const r = applyPaper(f, [spend], { look: f.lookDir });
+    expectLookRefused(r, f, before, "clip-look-stale", "ai", f.aiSha256);
+    // the detail names the old schema, not a version pair
+    expect(r.err).toContain(`: its clip look record is of the old schema clip-look/1, this code reads clip-look/2; look at the clip again and ack it under the current lines\n`);
   });
 
   test("(37) A70 the gate is not a wall: a spec with recorded-clip sources only needs no --clip-look, also when the folder named does not exist", () => {

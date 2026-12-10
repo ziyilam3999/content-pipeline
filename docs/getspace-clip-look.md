@@ -29,8 +29,15 @@ missing file, or a record that fails on content) refuses with `clip-not-looked`.
   joined by LF. `video/clipLook.ts` computes it from its own copy of the lines; this page holds
   the same seven lines, and a test holds the two together.
 - A record of another checklist version reads as stale. `clip:edit` refuses it with
-  `clip-look-stale`: look at the clip again and ack it under the current lines. A record of
-  ticket 8a (`clip-look/1`) reads as stale the same way.
+  `clip-look-stale`: look at the clip again and ack it under the current lines. The detail
+  names the cause in one of two forms:
+  - a record of the current schema (`clip-look/2`) of another checklist version names its
+    version and the current one: `its clip look record holds checklist version <record version>, this code holds <current version>`;
+  - a record of ticket 8a (`clip-look/1`) is named by its schema, with no version (one that
+    holds the current version reads as stale the same way):
+    `its clip look record is of the old schema clip-look/1, this code reads clip-look/2`.
+  For a parent of an edited clip (`film:cut`) the same clause starts `the parent's clip look
+  record`.
 - C3, C6 and C7 hold the words of the still lines S7, S8 and S9. The reference stills they name
   are declared in the film spec (`docs/film-spec.md`): `place_refs` gives one still per place,
   `cast` one `ref_still` per made-up person.

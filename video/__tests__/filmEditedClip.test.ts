@@ -22,6 +22,7 @@ import * as path from "path";
 import * as contactSheet from "../contactSheet";
 import { STILL_SERVICE, VIDEO_SERVICE, writeClipLook, writeLines } from "../clipEditFixture";
 import { resolveProbeTool } from "../clipIntake";
+import { CLIP_CHECKLIST_VERSION } from "../clipLook";
 import * as filmCheck from "../filmCheck";
 import * as filmCut from "../filmCut";
 import type { CliResult } from "../filmCut";
@@ -114,6 +115,12 @@ const jsonl = (file: string): Line[] =>
     .filter((l) => l.trim() !== "")
     .map((l) => JSON.parse(l) as Line);
 const short = (s: string): string => s.slice(0, 12);
+/** A pattern for one whole stderr line that holds `line` as plain text. */
+const whole = (line: string): RegExp => new RegExp(`^${line.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`);
+/** The stale clause of a clip look record of another checklist version, for a parent of an edited clip. */
+const PARENT_VERSION_STALE = `the parent's clip look record holds checklist version 000000000000, this code holds ${CLIP_CHECKLIST_VERSION}`;
+/** The stale clause of a clip-look/1 record of a parent of an edited clip. */
+const PARENT_OLD_SCHEMA = "the parent's clip look record is of the old schema clip-look/1, this code reads clip-look/2";
 
 // ── the world ────────────────────────────────────────────────────────────────────────────
 
@@ -532,7 +539,12 @@ const ROWS2: Arm[] = [
   },
   { name: "[2] E with --clip-edits and no --spend refuses spend-missing, as today", run: () => buildRun(X, flags(X, { spend: false })), code: "spend-missing", detail: () => "spend-missing the spec holds a clip or a two-shot beat and --spend names no file" },
   { name: "[2] E with an edit record and passing parents but no clip look of the sha256 of E refuses clip-not-looked, naming the id of E", run: () => buildRun(X, flags(X, { look: looksLike(X, (rs) => dropLook(rs, E())) })), code: "clip-not-looked", detail: () => `clip-not-looked source clip-e sha256=${E()}` },
-  { name: "[2] E with a clip look of another checklist version refuses clip-look-stale", run: () => buildRun(X, flags(X, { look: looksLike(X, (rs) => void (lookOf(rs, E()).checklist_version = "000000000000")) })), code: "clip-look-stale", detail: () => `clip-look-stale source clip-e sha256=${E()}` },
+  {
+    name: "[2] E with a clip look of another checklist version refuses clip-look-stale",
+    run: () => buildRun(X, flags(X, { look: looksLike(X, (rs) => void (lookOf(rs, E()).checklist_version = "000000000000")) })),
+    code: "clip-look-stale",
+    detail: () => whole(`clip-look-stale source clip-e sha256=${E()}: its clip look record holds checklist version 000000000000, this code holds ${CLIP_CHECKLIST_VERSION}; look at the clip again and ack it under the current lines`),
+  },
   {
     name: "[2] a clip whose sha256 has a failed outcome line only and no edit record refuses not-in-spend",
     run: () => buildRun(X, flags(X, { edits: editsLike(X, (rs) => dropEdit(rs, E())), spend: [X.ledger, spendLike(X, (ls) => void ls.push({ ...outcomeOf(ls, P2()), file_sha256: E(), status: "failed" }))] })),
@@ -553,7 +565,26 @@ const ROWS3: Arm[] = [
   { name: "[3] P2 with an outcome line of status failed only refuses edit-parent, then not-in-spend", run: () => buildRun(X, flags(X, { spend: [spendLike(X, (ls) => void (outcomeOf(ls, P2()).status = "failed"))] })), code: "edit-parent", detail: () => `edit-parent clip clip-e parent sha256=${P2()} not-in-spend` },
   { name: "[3] P2 only on an ok outcome line of service gemini-image refuses edit-parent, then spend-not-video", run: () => buildRun(X, flags(X, { spend: [spendLike(X, (ls) => void (outcomeOf(ls, P2()).service = STILL_SERVICE))] })), code: "edit-parent", detail: () => `edit-parent clip clip-e parent sha256=${P2()} spend-not-video` },
   { name: "[3] P2 with a spend line and no clip look refuses edit-parent, then clip-not-looked", run: () => buildRun(X, flags(X, { look: looksLike(X, (rs) => dropLook(rs, P2())) })), code: "edit-parent", detail: () => `edit-parent clip clip-e parent sha256=${P2()} clip-not-looked` },
-  { name: "[3] P2 with a clip-look/1 record refuses edit-parent, then clip-look-stale", run: () => buildRun(X, flags(X, { look: looksLike(X, (rs) => void (lookOf(rs, P2()).schema = "clip-look/1")) })), code: "edit-parent", detail: () => `edit-parent clip clip-e parent sha256=${P2()} clip-look-stale` },
+  // the fixture's record keeps the current checklist version: the line names the schema alone
+  { name: "[3] P2 with a clip-look/1 record refuses edit-parent, then clip-look-stale", run: () => buildRun(X, flags(X, { look: looksLike(X, (rs) => void (lookOf(rs, P2()).schema = "clip-look/1")) })), code: "edit-parent", detail: () => whole(`edit-parent clip clip-e parent sha256=${P2()} clip-look-stale: ${PARENT_OLD_SCHEMA}`) },
+  {
+    name: "[3] P2 with a clip-look/1 record that holds no checklist version refuses edit-parent, then clip-look-stale with the same detail",
+    run: () =>
+      buildRun(
+        X,
+        flags(X, {
+          look: looksLike(X, (rs) => {
+            const rec = lookOf(rs, P2());
+            rec.schema = "clip-look/1";
+            delete rec.checklist_version;
+          }),
+        }),
+      ),
+    code: "edit-parent",
+    detail: () => whole(`edit-parent clip clip-e parent sha256=${P2()} clip-look-stale: ${PARENT_OLD_SCHEMA}`),
+  },
+  { name: "[3] P1 and P2 both with clip-look/1 records refuse one edit-parent line naming P1, the first parent in record order", run: () => buildRun(X, flags(X, { look: looksLike(X, (rs) => [P1(), P2()].forEach((s) => void (lookOf(rs, s).schema = "clip-look/1"))) })), code: "edit-parent", detail: () => whole(`edit-parent clip clip-e parent sha256=${P1()} clip-look-stale: ${PARENT_OLD_SCHEMA}`) },
+  { name: "[3] P2 with a clip look of another checklist version refuses edit-parent, then clip-look-stale naming both versions", run: () => buildRun(X, flags(X, { look: looksLike(X, (rs) => void (lookOf(rs, P2()).checklist_version = "000000000000")) })), code: "edit-parent", detail: () => whole(`edit-parent clip clip-e parent sha256=${P2()} clip-look-stale: ${PARENT_VERSION_STALE}`) },
 ];
 
 // (4) the faults of an edit record
