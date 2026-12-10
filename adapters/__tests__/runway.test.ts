@@ -2637,7 +2637,10 @@ describe("a69 look gate", () => {
     handRecord(look, sha(FIRST), { checklist_version: "000000000000" });
     const h = await live(still, { look });
     await expectLookRefusal(h, "look-stale", sha(FIRST));
-    expect(h.r.err).toContain("000000000000");
+    expect(h.r.err.trim()).toBe(
+      `look-stale still sha256=${sha(FIRST)}: its look record holds checklist version 000000000000, this code holds ${sl.LOOK_CHECKLIST_VERSION}; ` +
+        "look at it again and ack it under the current lines",
+    );
   });
 
   it("8 one word of one line changed gives another version, and a record made under the old lines then refuses look-stale", async () => {
@@ -2662,6 +2665,8 @@ describe("a69 look gate", () => {
     expect(r.err.startsWith("look-stale ")).toBe(true);
     expect(r.err.trim().split("\n").length).toBe(1);
     expect(r.err).toContain(sha(FIRST));
+    // two different values: the record's version, and the version of the lines judged
+    expect(r.err).toContain(`holds checklist version ${sl.LOOK_CHECKLIST_VERSION}, this code holds ${other}`);
     expect(keyReader).toHaveBeenCalledTimes(0);
     expect(fake.calls.length).toBe(0);
     expect(readBytes(ctx.ledger)).toEqual(before);
@@ -2681,12 +2686,17 @@ describe("a69 look gate", () => {
     fs.writeFileSync(file, JSON.stringify(a69));
     const h = await live(still, { look: old });
     await expectLookRefusal(h, "look-stale", sha(FIRST));
-    expect(h.r.err).toContain(six);
+    // the old schema makes the record stale: the detail names the schema and no version
+    expect(h.r.err.trim()).toBe(
+      `look-stale still sha256=${sha(FIRST)}: its look record is of the old schema still-look/1, this code reads still-look/2; look at it again and ack it under the current lines`,
+    );
+    expect(h.r.err).not.toContain(six);
     const sixUnderTwo = mkTmp();
     handRecord(sixUnderTwo, sha(FIRST), { checklist_version: six });
     const h2 = await live(still, { look: sixUnderTwo });
     await expectLookRefusal(h2, "look-stale", sha(FIRST));
     expect(h2.r.err).toContain(six);
+    expect(h2.r.err).toContain(`holds checklist version ${six}, this code holds ${sl.LOOK_CHECKLIST_VERSION}`);
     // the record of the current lines passes as before
     const now = mkTmp();
     handRecord(now, sha(FIRST));

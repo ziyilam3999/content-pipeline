@@ -30,7 +30,11 @@ refuses with `still-not-looked`.
   page holds the same look lines, and a test holds the two together.
 - A record of another checklist version reads as stale. The paid commands refuse it with
   `look-stale`: look at the still again and ack it under the current lines. A record of A69
-  (`still-look/1`) reads as stale the same way.
+  (`still-look/1`) reads as stale the same way. The refusal says which of the two it is: a
+  record of another checklist version names its version and the current one
+  (`its look record holds checklist version <record version>, this code holds <current version>`);
+  a record of the old schema is named by its schema, with no version
+  (`its look record is of the old schema still-look/1, this code reads still-look/2`).
 - S7, S8 and S9 hold the words of the clip lines C3, C6 and C7 (`docs/getspace-clip-look.md`).
   The reference stills they name are declared in the film spec (`docs/film-spec.md`):
   `place_refs` gives one still per place, `cast` one `ref_still` per made-up person.
