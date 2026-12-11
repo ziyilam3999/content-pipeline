@@ -24,10 +24,12 @@
  * no frame is compared.
  *
  * A mirror record (its one step is of the kind mirror, of its one parent) is the exception: the
- * clip is held to the frames of the parent. The parent is found by its sha256 among the *.mp4
- * files of --clips, the clip is compared with the hflip of the parent by the psnr filter of
- * ffmpeg, and the lowest per-frame PSNR has to be at least MIRROR_PSNR_FLOOR_DB (35 dB), with the
- * same size and the same frame count (edit-mirror-mismatch, edit-mirror-parent-missing).
+ * clip of the record is held to the frames of the parent, at any place in the chain of records,
+ * and not the clip a beat plays alone. The parent is found by its sha256 among the *.mp4 files of
+ * --clips, and so is the clip of a record that is not the clip a beat plays; the clip of the
+ * record is compared with the hflip of the parent by the psnr filter of ffmpeg, and the lowest
+ * per-frame PSNR has to be at least MIRROR_PSNR_FLOOR_DB (35 dB), with the same size and the same
+ * frame count (edit-mirror-clip-missing, edit-mirror-parent-missing, edit-mirror-mismatch).
  *
  * A two-shot beat (for video 3) shows two clips at once, top over bottom: each clip is treated
  * as a clip beat treats its clip, into a window of the film width and half the film height, and
@@ -552,10 +554,12 @@ export interface OriginAsk {
   /** The refusal for a parent that is neither paid nor an edited clip. */
   unpaid: (sha256: string, state: SpendState) => { code: string; detail: string };
   /**
-   * The mirror check of a mirror record, on the sha256 of its one parent, once each parent has
-   * shown its papers: the refusal of the check, or null when the clip is the flip of the parent.
+   * The mirror check of a mirror record, on the sha256 of the clip of that record (`clip`: the
+   * played clip, or an edited clip of its chain) and on the sha256 of its one parent, once each
+   * parent has shown its papers: the refusal of the check, or null when the clip of the record
+   * is the flip of the parent.
    */
-  mirror?: (parent: string) => { code: string; detail: string } | null;
+  mirror?: (clip: string, parent: string) => { code: string; detail: string } | null;
 }
 
 /** The refusal of the clip look of a paid parent; null when the record passes. */
@@ -574,8 +578,9 @@ function parentLookRefusal(sha256: string, v: ClipLookVerdict): { code: string; 
  * those of the first EDIT_CHAIN_MAX on a path alone. Each parent in record order shows its spend
  * line, then (when `look` is given) its clip look. The walk is record by record: an edited
  * parent's record is read before the next parent is asked. A mirror record is then held to its
- * mirror check (`mirror`), after the papers of its parent and before the next clip. The look of
- * the clip the beat plays is not asked here.
+ * mirror check (`mirror`), on the clip of that record and after the papers of its parent, before
+ * the next clip: a mirror record deeper in the chain is checked on its own clip, not on the clip
+ * the beat plays. The look of the clip the beat plays is not asked here.
  */
 export function clipOrigin(a: OriginAsk): ClipOrigin {
   const { id, sha256 } = a;
@@ -638,9 +643,9 @@ export function clipOrigin(a: OriginAsk): ClipOrigin {
       if (refusal !== null) throw new OriginFault("edit-parent", `clip ${id} parent sha256=${p} ${refusal.code}: ${refusal.detail}`, p);
       paid.add(p);
     }
-    // the mirror check comes after the papers of the parent
+    // the mirror check comes after the papers of the parent, and it is made on the clip of this record
     if (a.mirror !== undefined && isMirrorRecord(rec.steps)) {
-      const refusal = a.mirror(rec.parents[0]);
+      const refusal = a.mirror(sha, rec.parents[0]);
       if (refusal !== null) throw new OriginFault(refusal.code, refusal.detail, sha);
     }
   };
@@ -661,11 +666,13 @@ export function clipOrigin(a: OriginAsk): ClipOrigin {
  * clip look record of that sha256 passes (the verdict of video/clipLook.ts, which clip:edit
  * asks for too). A clip on no ok outcome line takes the edit way (clipOrigin): each paid parent
  * shows the same two papers, and the clip shows the look of its own sha256. A clip of the edit
- * way leaves the paid clips it came from on its beat, as clip_parents. A mirror record is held
- * to the mirror check: its parent is found by its sha256 among the *.mp4 files of the clips
- * folder (`clips`), and the ffmpeg lookup is made there, for that record alone.
+ * way leaves the paid clips it came from on its beat, as clip_parents. Each mirror record of the
+ * way is held to the mirror check on the clip of that record, the clip the beat plays or an
+ * edited clip of its chain: the clip of the record and its parent are found among the *.mp4
+ * files of the clips folder (`clips`), and the ffmpeg lookup is made there, for that record
+ * alone.
  */
-function paidClipGate(plans: readonly BeatPlan[], spend: readonly string[] | undefined, lookDir: string | undefined, edits?: string, clips?: string): void {
+function paidClipGate(plans: readonly BeatPlan[], spend: readonly string[] | undefined, lookDir: string | undefined, edits: string | undefined, clips: string): void {
   // the bottom clip of a two-shot beat is the second of its two
   const played = plans.flatMap((p) => paidClipsOf(p).map(([id, sha256], k) => ({ p, id, sha256, bottom: p.kind === "two-shot" && k === 1 })));
   // a given --clip-edits names a real folder, whether or not a clip needs the edit way: read before the spend files
@@ -677,18 +684,27 @@ function paidClipGate(plans: readonly BeatPlan[], spend: readonly string[] | und
   const read = readSpend([...spend]);
   if ("unreadable" in read) throw new Refusal("spend-unreadable", read.unreadable);
   const lines: SpendLine[] = read.lines;
-  const finder = clips === undefined ? null : clipFinder(clips);
+  // the clips of --clips by sha256, for the mirror check: the parent, and the clip of a record that is not the clip the beat plays
+  const finder = clipFinder(clips);
   /**
-   * The mirror check of a clip a beat plays (`file`) against its parent, for clipOrigin: the
-   * parent is looked for by its sha256 among the *.mp4 files of --clips.
+   * The mirror check of a mirror record for clipOrigin, on the sha256 of the clip of the record
+   * (`clip`) and of its one parent. The clip of the record is the file the beat plays (`file`)
+   * when the record is the clip's own; a record deeper in the chain names an edited clip, which
+   * is looked for by its sha256 among the *.mp4 files of --clips like the parent. A clip of the
+   * record that is in no file of the folder refuses edit-mirror-clip-missing: the check is not
+   * skipped, and it is made on the clip of the record, not on the clip the beat plays.
    */
-  const mirror = (id: string, sha256: string, file: string, parent: string): { code: string; detail: string } | null => {
-    const parentFile = (finder as ClipFinder).file(parent);
+  const mirror = (id: string, sha256: string, file: string, clip: string, parent: string): { code: string; detail: string } | null => {
+    // the lines name the clip of the record by the id of the clip the beat plays when the record is the clip's own, and as a clip of its edit chain, by sha256, otherwise
+    const what = clip === sha256 ? `clip ${id}` : `a clip of the edit chain of clip ${id}`;
+    const clipFile = clip === sha256 ? file : finder.file(clip);
+    if (clipFile === null) throw new Refusal("edit-mirror-clip-missing", `${what} sha256=${clip} is in no *.mp4 file of --clips`);
+    const parentFile = finder.file(parent);
     if (parentFile === null) {
-      const left = (finder as ClipFinder).unreadable();
-      throw new Refusal("edit-mirror-parent-missing", `clip ${id} sha256=${sha256} parent sha256=${parent} is in no *.mp4 file of --clips${left > 0 ? ` (${left} *.mp4 entries of --clips are not regular files inside the folder or could not be read)` : ""}`);
+      const left = finder.unreadable();
+      throw new Refusal("edit-mirror-parent-missing", `${what} sha256=${clip} parent sha256=${parent} is in no *.mp4 file of --clips${left > 0 ? ` (${left} *.mp4 entries of --clips are not regular files inside the folder or could not be read)` : ""}`);
     }
-    checkMirror(systemFfmpeg("mirror"), { file, sha256 }, { file: parentFile, sha256: parent }, `clip ${id}`);
+    checkMirror(systemFfmpeg("mirror"), { file: clipFile, sha256: clip }, { file: parentFile, sha256: parent }, what);
     return null;
   };
   /** The state of a sha256 among the spend lines. */
@@ -710,7 +726,7 @@ function paidClipGate(plans: readonly BeatPlan[], spend: readonly string[] | und
         state: stateOf,
         look: (parent) => parentLookRefusal(parent, checkClipLook(lookDir, parent)),
         unpaid: (parent, st) => ({ code: "edit-parent", detail: `clip ${id} parent sha256=${parent} ${st}: ${st === "ok" ? "" : PARENT_SPEND_TEXT[st]}` }),
-        mirror: (parent) => mirror(id, sha256, (bottom ? p.files.clipBottom : p.files.clip) as string, parent),
+        mirror: (clip, parent) => mirror(id, sha256, (bottom ? p.files.clipBottom : p.files.clip) as string, clip, parent),
       });
       if (origin.state === "refused") throw new Refusal(origin.code, origin.detail);
       else parents = origin.parents;
@@ -907,10 +923,10 @@ function probeScreens(plans: readonly BeatPlan[], film: Film): Tags | null {
 
 // ── the mirror check ───────────────────────────────────────────────────────────────────
 
-/** The floor of the mirror check, in dB: the lowest per-frame PSNR of the clip against the hflip of its parent has to be at least this. */
+/** The floor of the mirror check, in dB: the lowest per-frame PSNR of the clip of the record against the hflip of its parent has to be at least this. */
 export const MIRROR_PSNR_FLOOR_DB = 35;
 
-/** The clips of a folder by sha256, for the parent of a mirror record. */
+/** The clips of a folder by sha256, for the mirror check: the parent of a mirror record, and the clip of a record that is not the clip a beat plays. */
 export interface ClipFinder {
   /** The real path of a `*.mp4` file at the top of the folder whose sha256 it is; null when the folder holds none. */
   file(sha256: string): string | null;
@@ -997,16 +1013,18 @@ export interface MirrorClip {
 }
 
 /**
- * The mirror check of a clip against one parent (check step 7, for a mirror record; the film
- * check runs it too). Both are read by the bundled ffprobe: they have to be video of the same
- * size and the same frame count. Then ffmpeg decodes both and compares the clip with the hflip
- * of the parent, frame by frame, by its psnr filter, run with no output file (`-f null`). The
- * summary of the filter gives the lowest psnr_avg over the frames. Returns that lowest PSNR in
- * dB (Infinity where the lowest is inf: no difference on any frame). Refuses (edit-mirror-mismatch)
- * another size, another frame count, or a lowest PSNR under MIRROR_PSNR_FLOOR_DB, and (mp4-bad)
- * a file that cannot be read as video, a run that fails, that prints no summary, or whose
- * per-frame lines (where the run prints them) are fewer than the frames of the clip or hold no
- * value. `about` names the two clips on a refusal, after the code word; the two sha256 follow.
+ * The mirror check of the clip of a mirror record (`clip`) against its one parent (check step
+ * 7, for each mirror record of the way, the clip a beat plays or an edited clip of its chain;
+ * the film check runs it too). Both are read by the bundled ffprobe: they have to be video of
+ * the same size and the same frame count. Then ffmpeg decodes both and compares the clip with
+ * the hflip of the parent, frame by frame, by its psnr filter, run with no output file
+ * (`-f null`). The summary of the filter gives the lowest psnr_avg over the frames. Returns that
+ * lowest PSNR in dB (Infinity where the lowest is inf: no difference on any frame). Refuses
+ * (edit-mirror-mismatch) another size, another frame count, or a lowest PSNR under
+ * MIRROR_PSNR_FLOOR_DB, and (mp4-bad) a file that cannot be read as video, a run that fails,
+ * that prints no summary, or whose per-frame lines (where the run prints them) are fewer than
+ * the frames of the clip or hold no value. `about` names the two clips on a refusal, after the
+ * code word; the two sha256 follow.
  */
 export function checkMirror(ffmpeg: string, clip: MirrorClip, parent: MirrorClip, about: string): number {
   // each line names the clip and the parent by their sha256, whatever the fault

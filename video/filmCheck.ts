@@ -9,9 +9,10 @@
  * the window the spec gives the beat), spend (the total of the spec's spend file under its
  * cap, and the clip of each clip beat, and of each two-shot beat, on an outcome line of status
  * ok), each paid parent of a clip that is a free edit of paid clips on an outcome line of status
- * ok too. A clip that went in by a mirror record is held to the frames of its parent, as the
- * build held it: `--clips` names the folder of the clips, where the check finds the clip and its
- * parent by sha256. Then the spend report, which changes no exit code: the paid clips that
+ * ok too. The clip of each mirror record met on the way (the clip of the beat, or an edited clip
+ * of its chain of records) is held to the frames of its parent, as the build held it: `--clips`
+ * names the folder of the clips, where the check finds the clip of the record and its parent by
+ * sha256. Then the spend report, which changes no exit code: the paid clips that
  * reached the film by their own frames, those that reached it by an edit record, and those that
  * did not. A two-shot beat plays two clips, a top one and a bottom one, and each counts as a
  * clip of the cut.
@@ -653,13 +654,18 @@ export function checkFilm(a: FilmCheckArgs): string[] {
   let finder: ClipFinder | null = null;
   let clipsFault: string | null = null;
   /**
-   * The mirror check of the check, for the clip of beat `n` that went in by a mirror record: the
-   * clip and its parent are looked for by their sha256 among the *.mp4 files of --clips, then
-   * the clip is held to the hflip of the parent as the build held it (checkMirror). Each fault
-   * is a FAIL line of the spend part, as the other faults of the edit way are.
+   * The mirror check of the check, for a mirror record of the way of the clip of beat `n` (its
+   * id `id`): `clip` is the sha256 of the clip of the record, the clip of the beat or an edited
+   * clip of its chain of records, and `parent` the sha256 of its one parent. The clip of the
+   * record and its parent are looked for by their sha256 among the *.mp4 files of --clips, then
+   * the clip of the record is held to the hflip of the parent as the build held it (checkMirror):
+   * a mirror record deeper in the chain is checked on its own clip, not on the clip of the beat.
+   * Each fault is a FAIL line of the spend part, as the other faults of the edit way are.
    */
-  const mirrorOf = (id: string, sha256: string) => (parent: string): { code: string; detail: string } | null => {
-    const fault = (code: string, why: string): { code: string; detail: string } => ({ code, detail: `clip ${id} sha256=${sha256} parent sha256=${parent} ${why}` });
+  const mirrorOf = (id: string, sha256: string) => (clip: string, parent: string): { code: string; detail: string } | null => {
+    // the lines name the clip of the record by the id of the clip of the beat when the record is the clip's own, and as a clip of its edit chain, by sha256, otherwise
+    const what = clip === sha256 ? `clip ${id}` : `a clip of the edit chain of clip ${id}`;
+    const fault = (code: string, why: string): { code: string; detail: string } => ({ code, detail: `${what} sha256=${clip} parent sha256=${parent} ${why}` });
     if (a.clips === undefined) return fault("edit-mirror-parent-missing", "is in no clips folder: --clips is not given");
     if (finder === null) {
       if (clipsFault !== null) return fault("edit-mirror-parent-missing", clipsFault);
@@ -676,15 +682,15 @@ export function checkFilm(a: FilmCheckArgs): string[] {
       }
       finder = clipFinder(a.clips);
     }
-    const clipFile = (finder as ClipFinder).file(sha256);
-    if (clipFile === null) return { code: "edit-mirror-clip-missing", detail: `clip ${id} sha256=${sha256} is in no *.mp4 file of --clips` };
+    const clipFile = (finder as ClipFinder).file(clip);
+    if (clipFile === null) return { code: "edit-mirror-clip-missing", detail: `${what} sha256=${clip} is in no *.mp4 file of --clips` };
     const parentFile = (finder as ClipFinder).file(parent);
     if (parentFile === null) {
       const left = (finder as ClipFinder).unreadable();
       return fault("edit-mirror-parent-missing", `is in no *.mp4 file of --clips${left > 0 ? ` (${left} *.mp4 entries of --clips are not regular files inside the folder or could not be read)` : ""}`);
     }
     try {
-      checkMirror(ffmpeg, { file: clipFile, sha256 }, { file: parentFile, sha256: parent }, `clip ${id}`);
+      checkMirror(ffmpeg, { file: clipFile, sha256: clip }, { file: parentFile, sha256: parent }, what);
     } catch (e) {
       if (!(e instanceof Refusal)) throw e;
       return { code: e.code, detail: e.detail };

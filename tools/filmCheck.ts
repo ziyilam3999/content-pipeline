@@ -20,8 +20,9 @@
  *                        to be a real folder
  *   --clips <dir> — the folder of the clips (the --clips of the build). It is read only when a
  *                  clip of the cut went in by a mirror record (clip-free-edit/1, one mirror step
- *                  of one parent): the clip is held to the frames of its parent again, both found
- *                  by sha256 among the *.mp4 files of the folder
+ *                  of one parent): the clip of each mirror record of the way, the clip of the cut
+ *                  or an edited clip of its chain of records, is held to the frames of its parent
+ *                  again, both found by sha256 among the *.mp4 files of the folder
  */
 import { runFilmCheck } from "../video/filmCheck";
 

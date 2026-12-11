@@ -32,8 +32,9 @@ build and recut take the same input flags:
 - `--watermark <png>`: the pill of each clip, two-shot or card beat with `watermark: true`.
 - `--clip-edits <dir>`: the folder of the edit records (`clip-free-edit/1`) of the clips that
   are free edits of paid clips (The edit way, below). When given, it has to be a real folder.
-  The clip of a mirror record is checked against the frames of its parent, found by its sha256
-  among the `*.mp4` files of `--clips` (The mirror record, below).
+  The clip of each mirror record met on the way is checked against the frames of its parent; the
+  clip of the record and the parent are found by their sha256 among the `*.mp4` files of `--clips`
+  (The mirror record, below).
 
 verify takes `--cut <dir>`, the `--out` of a build or a recut. recut also takes `--from <cut dir>`
 (the cut whose other segments are kept) and `--beats <n,n,..>` (the beats to build again), and
@@ -202,35 +203,51 @@ of its own; no look is asked of an edited clip that no beat plays. At most 3 edi
 between the clip a beat plays and a paid clip; a fourth refuses (`edit-chain`), and so does a
 record that reaches a clip already read on its path.
 
-**The mirror record.** A record with a step of the kind `mirror` says that the clip is the
-left-right flip of one parent, made by `ffmpeg -vf hflip`. It is the one kind of edit that is
-checked against frames, so its shape is fixed: a mirror record holds one step and one parent,
-and the `of` of its step is that parent. A second step (a mirror, then a trim), a second parent,
-or a step whose `of` is not the parent of the record refuses `edit-record-bad`.
+**The mirror record.** A record with a step of the kind `mirror` says that the clip of the
+record is the left-right flip of one parent, made by `ffmpeg -vf hflip`. It is the one kind of
+edit that is checked against frames, so its shape is fixed: a mirror record holds one step and
+one parent, and the `of` of its step is that parent. A second step (a mirror, then a trim), a
+second parent, or a step whose `of` is not the parent of the record refuses `edit-record-bad`.
+The record may sit at any place in the chain of records, and the clip checked is the clip of that
+record (`clip_sha256`): for a record deeper in the chain an edited clip of the chain, not the
+clip the beat plays.
 
-**The mirror check.** The parent is found by its sha256 among the `*.mp4` files at the top of
-`--clips`, whatever its file name: no flag is added to build or recut. A folder that holds no
-file of that hash refuses `edit-mirror-parent-missing`; a file that is a symlink pointing out of
-the folder, a folder of that name or a file that cannot be read is left out of the search and
-named by its count on that line. Then the clip and the parent are read by the bundled ffprobe:
+**The mirror check.** The check is made for each mirror record met on the way of a clip that is
+not on an ok outcome line, on the clip of that record: the clip the beat plays when the record
+is its own, and for a record deeper in the chain the edited clip the record names as its own.
+The clip of the record is the file of its beat when the beat plays it; a record deeper in the
+chain has its clip looked for by its sha256 among the `*.mp4` files at the top of `--clips`, and
+a folder that holds no file of that hash refuses `edit-mirror-clip-missing`: the check is not
+skipped. The parent is found by its sha256 among the `*.mp4` files at the top of `--clips`,
+whatever its file name: no flag is added to build or recut. A folder that holds no file of that
+hash refuses `edit-mirror-parent-missing`; a file that is a symlink pointing out of the folder, a
+folder of that name or a file that cannot be read is left out of the search and named by its
+count on that line. Then the clip of the record and the parent are read by the bundled ffprobe:
 they have to be of the same size and the same frame count, else `edit-mirror-mismatch`. Then
 ffmpeg decodes both and compares the clip with the hflip of the parent, frame by frame, by its
 `psnr` filter, run with no output file (`checkMirror` of `video/filmCut.ts`; `film:check` runs
-the same function). The filter prints one summary line once its frames are through, and its
-`min` is the lowest per-frame PSNR: the lowest `psnr_avg` over the frames. That value has to be
-at least `MIRROR_PSNR_FLOOR_DB`, 35 dB, else `edit-mirror-mismatch`, with the PSNR it measured.
-A clip that is not the flip of the parent, as the parent encoded again with no flip or a clip
-of another picture, sits low against the flipped parent. So the check proves that the clip is
-the flip of this parent within a floor of 35 dB; it does not stop at telling that the clip
-differs from the parent. A frame with no difference gives `inf`: a pair made losslessly
+the same function); here and below, the clip is the clip of the record, whoever the beat plays.
+The filter prints one summary line once its frames are through, and its `min` is the lowest
+per-frame PSNR: the lowest `psnr_avg` over the frames. That value has to be at least
+`MIRROR_PSNR_FLOOR_DB`, 35 dB, else `edit-mirror-mismatch`, with the PSNR it measured. A clip
+that is not the flip of the parent, as the parent encoded again with no flip or a clip of
+another picture, sits low against the flipped parent. So the check proves that the clip is the
+flip of this parent within a floor of 35 dB; it does not stop at telling that the clip differs
+from the parent. A frame with no difference gives `inf`: a pair made losslessly
 (`libx264 -qp 0` on both) gives `inf` on each frame, so the lowest value is `inf` too, which
-counts as above the floor. A clip or a parent that cannot be read as video, a run that fails
-or prints no summary line, or one whose per-frame lines (where the ffmpeg release prints them
-on the log; ffmpeg 8.1 prints the summary alone) are fewer than the frames of the clip, refuses
+counts as above the floor. A clip or a parent that cannot be read as video, a run that fails or
+prints no summary line, or one whose per-frame lines (where the ffmpeg release prints them on
+the log; ffmpeg 8.1 prints the summary alone) are fewer than the frames of the clip, refuses
 `mp4-bad`.
 
 The papers come first: the parent shows its spend line and its look as each parent does, the
-mirror check runs after them, and the clip shows its own look after the mirror check.
+mirror check runs after them, and the clip shows its own look after the mirror check. That holds
+inside the chain too: a mirror record deeper in the chain is checked after the papers of its own
+parent and before the next parent of the record above it is asked.
+
+On a refusal the clip of the record is named after the code word: `clip <id>` when the record is
+the clip the beat plays, and `a clip of the edit chain of clip <id>` when it is an edited clip of
+the chain, with the sha256 of that clip next.
 
 The edit way holds for the top or the bottom clip of a two-shot beat as well, as the gate is one
 rule per clip.
@@ -242,12 +259,15 @@ rule per clip.
    before the next parent (its record, then its parents). A parent already on the path refuses
    `edit-chain` where the walk meets it, and so does a fourth record on the path. A paid parent
    shows its spend line, then its look (`edit-parent`).
-3. The mirror check, for a mirror record, after the papers of its parent:
-   `edit-mirror-parent-missing`, `edit-mirror-mismatch`, `mp4-bad`.
+3. The mirror check, for each mirror record of the way on the clip of that record, after the
+   papers of its parent: `edit-mirror-clip-missing`, `edit-mirror-parent-missing`,
+   `edit-mirror-mismatch`, `mp4-bad`.
 4. The clip's own `clip-look-stale` or `clip-not-looked`.
 
-So in a chain `edit-parent` for an earlier parent comes before the fault of a later parent's
-record.
+Steps 2 and 3 hold at each record of the chain: a mirror record deeper in the chain is checked
+where the walk meets it, on its own clip, before the next parent of the record above it. So in a
+chain `edit-parent` for an earlier parent comes before the fault of a later parent's record, and
+the mirror check of an earlier parent's record comes before `edit-parent` for a later parent.
 
 **The clips[] entry of an edited clip.** An edited clip is a clips[] entry of the spec the way a
 reused clip is: it names the cars, the people and the place of its parents, since the lines of
@@ -259,8 +279,8 @@ Known limits of the edit record:
 - The record is a statement by the person named in `by`. The tool does not replay the steps and
   does not compare frames, so it does not prove that the clip came from the parents it names:
   any file is let in by a record that names paid, looked clips. What guards the picture is the
-  clip look of the played clip. The mirror record is the exception: its clip is held to the
-  frames of its parent (The mirror check, above).
+  clip look of the played clip. The mirror record is the exception: the clip of each mirror
+  record of the chain is held to the frames of its parent (The mirror check, above).
 - `reached=edit` in the spend report of `film:check` rests on that statement too. A parent the
   edit trimmed away, or whose frames lie past the frames the beat plays, counts.
 - A recut does not ask the edit way again for a beat that is not named, as it asks no clip rule
@@ -356,10 +376,11 @@ the last check passes (and `.film-cut.part/` is removed on a fault).
 7. The paid clip gate, per clip of a clip beat and of a two-shot beat: `spend-missing`,
    `spend-unreadable`, `not-in-spend`, `spend-not-video`, `clip-not-looked`, `clip-look-stale`;
    then the edit way for a clip on no ok outcome line: `edit-record-bad`, `edit-step-not-free`,
-   `edit-chain`, `edit-parent`, then the mirror check of a mirror record
-   (`edit-mirror-parent-missing`, `edit-mirror-mismatch`, `mp4-bad`; for that check alone the
-   system ffmpeg is looked up inside the gate, so `ffmpeg-missing` sits there too), and the
-   clip's own `clip-look-stale` or `clip-not-looked`.
+   `edit-chain`, `edit-parent`, then the mirror check of each mirror record of the way, on the
+   clip of that record (`edit-mirror-clip-missing`, `edit-mirror-parent-missing`,
+   `edit-mirror-mismatch`, `mp4-bad`; for that check alone the system ffmpeg is looked up inside
+   the gate, so `ffmpeg-missing` sits there too), and the clip's own `clip-look-stale` or
+   `clip-not-looked`.
    A given `--clip-edits` is read first, before the spend files and whether or not the spec holds
    a clip beat: a folder that is not real refuses `edit-record-bad` there.
 8. ffmpeg and the probes: `ffmpeg-missing`, `clip-bad`, `clip-short`, `screen-shape`,
@@ -405,8 +426,9 @@ Each is the first word of a stderr line. `<n>` is a beat number, `<id>` an id.
 | `edit-step-not-free` | a step of a kind outside the closed list, or one that holds a `service`, `attempt_id` or `cost_usd` key (`edit-step-not-free clip <id> sha256=<hex> step <k> ...`; steps are counted from 1) |
 | `edit-parent` | a parent of an edit record that shows no ok outcome line of a video service (`edit-parent clip <id> parent sha256=<hex> not-in-spend` or `... spend-not-video`) or no passing clip look (`... clip-not-looked` or `... clip-look-stale`) |
 | `edit-chain` | more than 3 edit records between the clip a beat plays and a paid clip, or a record that reaches a clip already read on its path (`edit-chain clip <id> sha256=<hex> ...`) |
-| `edit-mirror-parent-missing` | no `*.mp4` file at the top of `--clips` has the sha256 of the parent of a mirror record (`edit-mirror-parent-missing clip <id> sha256=<hex> parent sha256=<hex> is in no *.mp4 file of --clips`) |
-| `edit-mirror-mismatch` | the clip of a mirror record is not the flip of its parent within the floor: another size (`edit-mirror-mismatch clip <id> sha256=<hex> parent sha256=<hex> size=<w>x<h> parent_size=<w>x<h>`), another frame count (`... frames=<f> parent_frames=<f>`), or a lowest per-frame PSNR under 35 (`... psnr=<x> is under the floor 35`) |
+| `edit-mirror-clip-missing` | no `*.mp4` file at the top of `--clips` has the sha256 of the clip of a mirror record deeper in the chain of records of the clip a beat plays (an edited clip, not the clip the beat plays): the check is refused, not skipped (`edit-mirror-clip-missing a clip of the edit chain of clip <id> sha256=<hex> is in no *.mp4 file of --clips`) |
+| `edit-mirror-parent-missing` | no `*.mp4` file at the top of `--clips` has the sha256 of the parent of a mirror record (`edit-mirror-parent-missing clip <id> sha256=<hex> parent sha256=<hex> is in no *.mp4 file of --clips`); for a mirror record deeper in the chain of the played clip, `a clip of the edit chain of clip <id>` stands in place of `clip <id>` |
+| `edit-mirror-mismatch` | the clip of a mirror record is not the flip of its parent within the floor: another size (`edit-mirror-mismatch clip <id> sha256=<hex> parent sha256=<hex> size=<w>x<h> parent_size=<w>x<h>`), another frame count (`... frames=<f> parent_frames=<f>`), or a lowest per-frame PSNR under 35 (`... psnr=<x> is under the floor 35`); the clip is the one the beat plays or, for a mirror record deeper in its chain of records, an edited clip of the chain, named `a clip of the edit chain of clip <id>` in place of `clip <id>` |
 | `ffmpeg-missing` | no system ffmpeg on the machine |
 | `clip-bad` | a clip ffprobe cannot read as video of whole frames (a file of text bytes), or one turned by a display matrix; the bottom clip of a two-shot beat is named by its own id |
 | `clip-short` | a clip with fewer frames than its beat once its frames run at the film fps (`clip-short <source>` or `clip-short <source_bottom>`) |
