@@ -12,6 +12,12 @@
  * refusals of criteria 2 to 7 run in-process and once more through the built tool (node, tsx
  * and tools/filmCut.ts); that case prints each line and exit code for the PR body. No paid
  * call. No file of a real film is read.
+ *
+ * The mirror record (the cases whose name holds mirror): the parent P is a clip of the lavfi
+ * test pattern testsrc2, whose left and right sides differ, on an ok outcome line with a look;
+ * M is its flip by ffmpeg hflip, on no spend line, with a look and a mirror record of P; Q is P
+ * encoded again, with no flip, with a look and the same kind of record. film:cut holds M to the
+ * frames of P by the psnr filter, film:check does the same with --clips.
  */
 
 import { spawnSync } from "child_process";
@@ -26,7 +32,7 @@ import { CLIP_CHECKLIST_VERSION } from "../clipLook";
 import * as filmCheck from "../filmCheck";
 import * as filmCut from "../filmCut";
 import type { CliResult } from "../filmCut";
-import { BASE_BEATS, FILM, HOME, buildScreens, ffmpegSkipReason, makeClip, makeClips, makeWorld, needFfmpeg, respec, sha, shaFile, writeJson, type CutWorld } from "../filmCutFixture";
+import { BASE_BEATS, FILM, HOME, buildScreens, ffmpegSkipReason, makeClip, makeClips, makeFlip, makePatternClip, makeReencode, makeWorld, needFfmpeg, respec, sha, shaFile, writeJson, type CutWorld } from "../filmCutFixture";
 import { checkFilmSpec } from "../filmSpec";
 
 jest.setTimeout(1500000);
@@ -189,20 +195,65 @@ const E3_EDIT: Edit = {
   steps: (s) => [{ kind: "reverse", of: s("clip-p1") }],
   make: (clip, out) => reverse(clip("clip-p1"), out),
 };
+/** The one step of a mirror record: the clip is the flip of P. */
+const mirrorSteps = (s: (name: string) => string): Any[] => [{ kind: "mirror", of: s("clip-p1") }];
+/** M: P flipped left to right. */
+const M_EDIT: Edit = {
+  name: "clip-m",
+  parents: ["clip-p1"],
+  steps: mirrorSteps,
+  make: (clip, out) => void makeFlip(clip("clip-p1"), out),
+};
+/** Q: P encoded again, with no flip, under a record of the same shape. */
+const Q_EDIT: Edit = {
+  name: "clip-q",
+  parents: ["clip-p1"],
+  steps: mirrorSteps,
+  make: (clip, out) => void makeReencode(clip("clip-p1"), out),
+};
+/** M2: the flip of the first half of the frames of P. */
+const M2_EDIT: Edit = {
+  name: "clip-m2",
+  parents: ["clip-p1"],
+  steps: mirrorSteps,
+  make: (clip, out) => void makeFlip(clip("clip-p1"), out, { frames: 12 }),
+};
+/** M3: the flip of P, of another size. */
+const M3_EDIT: Edit = {
+  name: "clip-m3",
+  parents: ["clip-p1"],
+  steps: mirrorSteps,
+  make: (clip, out) => void makeFlip(clip("clip-p1"), out, { vf: "scale=232:396" }),
+};
+/** LM: the flip of a lossless P, lossless itself. */
+const LM_EDIT: Edit = {
+  name: "clip-lm",
+  parents: ["clip-p1"],
+  steps: mirrorSteps,
+  make: (clip, out) => void makeFlip(clip("clip-p1"), out, { qp: 0 }),
+};
+/** The maker of P in a mirror world: clip-p1 of the test pattern testsrc2, at `qp` when given. */
+const patternPaid =
+  (qp?: number): Record<string, (file: string) => void> =>
+  ({ "clip-p1": (file) => void makePatternClip(file, 1, qp === undefined ? {} : { qp }) });
 
 /**
  * The world with three paid clips (1 s each), the edits given, each with an edit record, the
  * looked clips (the paid ones and each edit unless `looked` names them), the spend file the spec
- * names, its screen built, and the spec of `beats`.
+ * names, its screen built, and the spec of `beats`. `paid` makes a paid clip in place of the
+ * clip of a flat colour, by file name.
  */
-function world(o: { beats: Any[]; edits?: Edit[]; looked?: string[] }): World {
+function world(o: { beats: Any[]; edits?: Edit[]; looked?: string[]; paid?: Record<string, (file: string) => void> }): World {
   const w = makeWorld();
   made.push(w.root);
   const c: Record<string, string> = {};
   const a: Record<string, string> = {};
   const lines: Line[] = [];
   ["clip-p1", "clip-p2", "clip-p3"].forEach((name, i) => {
-    c[`${name}.mp4`] = makeClip(path.join(w.clips, `${name}.mp4`), [40 + i * 60, 90, 170], 1);
+    const file = path.join(w.clips, `${name}.mp4`);
+    if (o.paid?.[name] !== undefined) o.paid[name](file);
+    else makeClip(file, [40 + i * 60, 90, 170], 1);
+    c[`${name}.mp4`] = shaFile(file);
     a[name] = att(i + 1);
     lines.push(...paidLines(a[name], c[`${name}.mp4`]));
   });
@@ -230,6 +281,9 @@ function world(o: { beats: Any[]; edits?: Edit[]; looked?: string[] }): World {
 /** The four beats of the pass run: a card, clip E 0.6 s, the home screen 0.4 s, the paid clip P3 0.5 s; 20 frames. */
 const MAIN_BEATS = (): Any[] => [BASE_BEATS()[0], { n: 2, kind: "clip", source: "clip-e", seconds: 0.6 }, BASE_BEATS()[2], { n: 4, kind: "clip", source: "clip-p3", seconds: 0.5 }];
 
+/** The four beats of a mirror world: the same, with beat 2 playing the mirror clip `source`. */
+const MIRROR_BEATS = (source: string): Any[] => [BASE_BEATS()[0], { n: 2, kind: "clip", source, seconds: 0.6 }, BASE_BEATS()[2], { n: 4, kind: "clip", source: "clip-p3", seconds: 0.5 }];
+
 /** A fresh out folder. */
 const outOf = (): string => tmp("out");
 
@@ -255,8 +309,8 @@ const buildArgv = (x: World, spec = x.w.spec, extra = flags(x)): string[] => ["b
 /** The argv of a recut of a cut into a fresh out folder. */
 const recutArgv = (x: World, from: string, beats: number[], spec = x.w.spec, extra = flags(x)): string[] => ["recut", "--spec", spec, "--from", from, "--beats", beats.join(","), "--out", outOf(), "--clips", x.w.clips, "--screens", x.w.screens, ...extra];
 
-/** The argv of a film:check of a cut folder, its picture as the film; `spec` is the spec the cut was built from. */
-const checkArgv = (x: World, cut: string, o: { edits?: string | false; spend?: string[]; spec?: string } = {}): string[] => [
+/** The argv of a film:check of a cut folder, its picture as the film; `spec` is the spec the cut was built from; `clips` gives --clips, which is left out by default. */
+const checkArgv = (x: World, cut: string, o: { edits?: string | false; spend?: string[]; spec?: string; clips?: string } = {}): string[] => [
   "--spec",
   o.spec ?? x.w.spec,
   "--cut",
@@ -265,6 +319,7 @@ const checkArgv = (x: World, cut: string, o: { edits?: string | false; spend?: s
   path.join(cut, PICTURE),
   ...(o.spend ?? []).flatMap((f) => ["--spend", f]),
   ...(o.edits === false ? [] : ["--clip-edits", o.edits === undefined ? x.edits : o.edits]),
+  ...(o.clips === undefined ? [] : ["--clips", o.clips]),
 ];
 
 const runCut = (argv: string[]): CliResult => filmCut.runFilmCut(argv);
@@ -412,6 +467,14 @@ let TS: World;
 let TWO_SHOT_OUT: string;
 /** The result of that build. */
 let TWO_SHOT_RES: CliResult;
+/** The mirror world: P (the test pattern), M (its flip) and Q (P encoded again); beat 2 plays M. */
+let MW: World;
+let MW_OUT: string;
+let MW_RES: CliResult;
+/** M2 (the flip of half the frames of P) and M3 (the flip of P of another size). */
+let BW: World;
+/** The lossless pair: P and LM, both libx264 -qp 0. */
+let LW: World;
 
 beforeAll(() => {
   if (SKIP !== null) return;
@@ -442,6 +505,13 @@ beforeAll(() => {
     beats: [BASE_BEATS()[0], { n: 2, kind: "two-shot", source: "clip-p3", source_bottom: "clip-e", seconds: 0.6 }, BASE_BEATS()[2], { n: 4, kind: "clip", source: "clip-p3", seconds: 0.5 }],
     edits: [E_EDIT, E3_EDIT],
   });
+  // the mirror worlds: P is the test pattern, M its flip, Q P encoded again; beat 2 plays the mirror clip M (LM, the lossless flip, there)
+  MW = world({ beats: MIRROR_BEATS("clip-m"), edits: [M_EDIT, Q_EDIT], paid: patternPaid() });
+  const mirror = mirrorBuild(MW);
+  MW_OUT = mirror.outDir as string;
+  MW_RES = runCut(mirror.argv);
+  BW = world({ beats: MIRROR_BEATS("clip-m2"), edits: [M2_EDIT, M3_EDIT], paid: patternPaid() });
+  LW = world({ beats: MIRROR_BEATS("clip-lm"), edits: [LM_EDIT], paid: patternPaid(0) });
   const two = buildArgv(TS);
   TWO_SHOT_OUT = outDirOf(two);
   // the result is kept: the first case of [7b] reads it, so a switch-off of the bottom clip shows there
@@ -456,7 +526,7 @@ const A1 = (): string => X.a["clip-p1"];
 const A2 = (): string => X.a["clip-p2"];
 /** The sha256s ascending, as the record writes a list of parents. */
 const ascending = (...shas: string[]): string[] => [...shas].sort();
-const FREE_KINDS = "reverse, trim, join, speed, scale, fps, pad, hold";
+const FREE_KINDS = "reverse, trim, join, speed, scale, fps, pad, hold, mirror";
 
 /** Run `make` with the file of E replaced by another free edit (P2 reversed alone) of the sha256 it gives; the file is put back after the run. */
 const withOtherEdit = (make: (sha256: string, outDir: string) => Omit<Run, "outDir" | "after">): Run => {
@@ -1053,6 +1123,156 @@ describe("[7] two edits of one parent, a two-shot beat and a recut", () => {
   });
 });
 
+// ── [11] the mirror record ─────────────────────────────────────────────────────────────────
+
+const P = (): string => shaOf(MW, "clip-p1");
+const M = (): string => shaOf(MW, "clip-m");
+const Q = (): string => shaOf(MW, "clip-q");
+const fileOf = (x: World, name: string): string => path.join(x.w.clips, `${name}.mp4`);
+/** The spec change that makes beat 2 play `source`. */
+const beat2 = (source: string) => (v: Any): void => void (v.beats[1].source = source);
+/** The refusal a call throws, as an object; null when it throws nothing. */
+function thrownBy(call: () => unknown): Any | null {
+  try {
+    call();
+    return null;
+  } catch (e) {
+    return e as Any;
+  }
+}
+
+/**
+ * A build of the world `x` into a fresh out folder: from `clips` (its own clips folder by
+ * default), the spec `o.spec`, and the spend files, the look folder or the edit folder `o`
+ * names in place of the ones the world holds.
+ */
+const mirrorBuild = (x: World, o: { clips?: string; spec?: string; spend?: string[]; look?: string; edits?: string } = {}): Run => {
+  const extra = flags(x, {
+    ...(o.spend === undefined ? {} : { spend: o.spend }),
+    ...(o.look === undefined ? {} : { look: o.look }),
+    ...(o.edits === undefined ? {} : { edits: o.edits }),
+  });
+  const argv = ["build", "--spec", o.spec ?? x.w.spec, "--clips", o.clips ?? x.w.clips, "--screens", x.w.screens, "--out", outOf(), ...extra];
+  return { argv, outDir: outDirOf(argv) };
+};
+
+/** A copy of the clips folder of a world without the files `without`, in a new temp folder; `add` may put more entries into it. */
+function clipsLike(x: World, without: string[] = [], add?: (dir: string) => void): string {
+  const dir = tmp("clips");
+  for (const n of fs.readdirSync(x.w.clips)) {
+    if (n.endsWith(".mp4") && !without.includes(n)) fs.copyFileSync(path.join(x.w.clips, n), path.join(dir, n));
+  }
+  add?.(dir);
+  return dir;
+}
+
+const MISSING_LINE = (): string => `edit-mirror-parent-missing clip clip-m sha256=${M()} parent sha256=${P()} is in no *.mp4 file of --clips`;
+
+/** A build of the mirror world from its own spec with another folder of edit records. */
+const editsRun = (edits: string): Run => {
+  const argv = buildArgv(MW, MW.w.spec, flags(MW, { edits }));
+  return { argv, outDir: outDirOf(argv) };
+};
+
+/** Q under its mirror record: the build of the spec whose beat 2 plays Q. */
+const Q_ARM: Arm = {
+  name: "[11] a mirror record for Q, which is P encoded again with no flip: the build refuses edit-mirror-mismatch",
+  run: () => mirrorBuild(MW, { spec: specLike(MW, beat2("clip-q")) }),
+  code: "edit-mirror-mismatch",
+  detail: () => new RegExp(`^edit-mirror-mismatch clip clip-q sha256=${Q()} parent sha256=${P()} psnr=\\d+\\.\\d{2,6} is under the floor 35$`),
+};
+
+/** P not in the clips folder, on its spend line still: the build of the mirror world. */
+const MISSING_ARM: Arm = {
+  name: "[11] P removed from --clips: the build refuses edit-mirror-parent-missing, naming P",
+  run: () => mirrorBuild(MW, { clips: clipsLike(MW, ["clip-p1.mp4"]) }),
+  code: "edit-mirror-parent-missing",
+  detail: MISSING_LINE,
+};
+
+const M2_ARM: Arm = {
+  name: "[11] M2, the flip of the first half of the frames of P, under a mirror record of P: the build refuses edit-mirror-mismatch naming both frame counts",
+  run: () => mirrorBuild(BW, { spec: specLike(BW, beat2("clip-m2")) }),
+  code: "edit-mirror-mismatch",
+  detail: () => whole(`edit-mirror-mismatch clip clip-m2 sha256=${shaOf(BW, "clip-m2")} parent sha256=${shaOf(BW, "clip-p1")} frames=12 parent_frames=24`),
+};
+
+const M3_ARM: Arm = {
+  name: "[11] M3, the flip of P of another size, under a mirror record of P: the build refuses edit-mirror-mismatch naming both sizes",
+  run: () => mirrorBuild(BW, { spec: specLike(BW, beat2("clip-m3")) }),
+  code: "edit-mirror-mismatch",
+  detail: () => whole(`edit-mirror-mismatch clip clip-m3 sha256=${shaOf(BW, "clip-m3")} parent sha256=${shaOf(BW, "clip-p1")} size=232x396 parent_size=240x400`),
+};
+
+const ROWS11: Arm[] = [
+  {
+    name: "[11] a record whose step kind is flip refuses edit-step-not-free, the closed list naming mirror last",
+    run: () => editsRun(changeEdit(MW, M(), (r) => void (r.steps = [{ kind: "flip", of: P() }]))),
+    code: "edit-step-not-free",
+    detail: () => whole(`edit-step-not-free clip clip-m sha256=${M()} step 1 kind "flip" is not one of ${FREE_KINDS}`),
+  },
+  {
+    name: "[11] a mirror record with a second step, a mirror then a trim, refuses edit-record-bad",
+    run: () => editsRun(changeEdit(MW, M(), (r) => void (r.steps = [{ kind: "mirror", of: P() }, { kind: "trim", of: P(), from: 0, to: 0.5 }]))),
+    code: "edit-record-bad",
+    detail: () => whole(`edit-record-bad ${M()}.clipedit.json: a mirror record holds one step; it holds 2`),
+  },
+  {
+    name: "[11] a record of a trim then a mirror is a mirror record with a second step too: edit-record-bad, the same detail",
+    run: () => editsRun(changeEdit(MW, M(), (r) => void (r.steps = [{ kind: "trim", of: P(), from: 0, to: 0.5 }, { kind: "mirror", of: P() }]))),
+    code: "edit-record-bad",
+    detail: () => whole(`edit-record-bad ${M()}.clipedit.json: a mirror record holds one step; it holds 2`),
+  },
+  {
+    name: "[11] a mirror record with two parents refuses edit-record-bad",
+    run: () => editsRun(changeEdit(MW, M(), (r) => void (r.parents = [P(), shaOf(MW, "clip-p3")]))),
+    code: "edit-record-bad",
+    detail: () => whole(`edit-record-bad ${M()}.clipedit.json: a mirror record names one parent; it names 2`),
+  },
+  {
+    // two faults of the shape at once: the step is asked first
+    name: "[11] a mirror record with two steps and two parents refuses on its steps first",
+    run: () =>
+      editsRun(
+        changeEdit(MW, M(), (r) => {
+          r.parents = [P(), shaOf(MW, "clip-p3")];
+          r.steps = [{ kind: "mirror", of: P() }, { kind: "trim", of: P(), from: 0, to: 0.5 }];
+        }),
+      ),
+    code: "edit-record-bad",
+    detail: () => whole(`edit-record-bad ${M()}.clipedit.json: a mirror record holds one step; it holds 2`),
+  },
+  {
+    name: "[11] a mirror record whose step of is not its one parent refuses edit-record-bad",
+    run: () => editsRun(changeEdit(MW, M(), (r) => void (r.steps = [{ kind: "mirror", of: shaOf(MW, "clip-p3") }]))),
+    code: "edit-record-bad",
+    detail: () => whole(`edit-record-bad ${M()}.clipedit.json: the mirror step of is not the parent of the record`),
+  },
+  {
+    name: "[11] a mirror step that holds no of refuses edit-record-bad, the same detail",
+    run: () => editsRun(changeEdit(MW, M(), (r) => void (r.steps = [{ kind: "mirror" }]))),
+    code: "edit-record-bad",
+    detail: () => whole(`edit-record-bad ${M()}.clipedit.json: the mirror step of is not the parent of the record`),
+  },
+  {
+    // the shape passes (one step, one parent, of the parent): the paid key is asked by the free check
+    name: "[11] a mirror step that holds a cost_usd key, its shape right, refuses edit-step-not-free",
+    run: () => editsRun(changeEdit(MW, M(), (r) => void (r.steps = [{ kind: "mirror", of: P(), cost_usd: 0 }]))),
+    code: "edit-step-not-free",
+    detail: () => `edit-step-not-free clip clip-m sha256=${M()} step 1 holds the key cost_usd, which speaks of a paid call`,
+  },
+  Q_ARM,
+  {
+    name: "[11] the papers of the parent come first: Q with P on no outcome line refuses edit-parent, not edit-mirror-mismatch",
+    run: () => mirrorBuild(MW, { spec: specLike(MW, beat2("clip-q")), spend: [spendLike(MW, noOutcome(P()))] }),
+    code: "edit-parent",
+    detail: () => `edit-parent clip clip-q parent sha256=${P()} not-in-spend`,
+  },
+  MISSING_ARM,
+  M2_ARM,
+  M3_ARM,
+];
+
 // ── the built tool ────────────────────────────────────────────────────────────────────────
 
 describe("the built tool", () => {
@@ -1073,6 +1293,20 @@ describe("the built tool", () => {
     // written to stdout itself: jest shows the console of a passing file to nobody
     const lines = shown(table);
     process.stdout.write(`\n[built tool] ${lines.length} refusals through node, tsx and tools/filmCut.ts: exit | line | case\n${lines.map((l) => `[built tool] ${l}\n`).join("")}`);
+  });
+
+  ffTest("the built tool prints the line and the exit code of each refusal of the mirror cases", () => {
+    const table = ROWS11.map((arm) => `2 | ${judge(arm, tool)} | ${arm.name}`);
+    const lines = shown(table);
+    process.stdout.write(`\n[built tool] ${lines.length} mirror refusals through node, tsx and tools/filmCut.ts: exit | line | case\n${lines.map((l) => `[built tool] ${l}\n`).join("")}`);
+  });
+
+  ffTest("the built film:check, node with tsx and tools/filmCheck.ts, prints the line and the exit code of the mirror check without --clips", () => {
+    const r = checkTool(checkArgv(MW, MW_OUT));
+    expect([r.code, r.err]).toEqual([1, ""]);
+    expect(outLines(r).filter((l) => l.startsWith("FAIL spend"))).toEqual([`FAIL spend clip 2 edit-mirror-parent-missing clip clip-m sha256=${M()} parent sha256=${P()} is in no clips folder: --clips is not given`]);
+    const line = `1 | ${outLines(r).find((l) => l.startsWith("FAIL spend")) as string}`;
+    process.stdout.write(`\n[built film:check] ${line}\n`);
   });
 
   ffTest("the built film:check, node with tsx and tools/filmCheck.ts, prints the line and the exit code of each refusal of the folder of --clip-edits", () => {
@@ -1312,6 +1546,308 @@ describe("[8] film:check", () => {
   });
 });
 
+// ── [11] the mirror cases ──────────────────────────────────────────────────────────────────
+
+describe("[11] the mirror cases", () => {
+  /** checkMirror on two clips of a world, as the build and the check call it. */
+  const measured = (x: World, clip: string, parent: string): number =>
+    filmCut.checkMirror(contactSheet.resolveSystemFfmpeg(), { file: fileOf(x, clip), sha256: shaOf(x, clip) }, { file: fileOf(x, parent), sha256: shaOf(x, parent) }, `clip ${clip}`);
+  /** The FAIL spend lines of a run of film:check. */
+  const spendFails = (r: CliResult): string[] => outLines(r).filter((l) => l.startsWith("FAIL spend"));
+  const reportOf = (lines: string[]): string => lines.find((l) => l.startsWith("spend-report")) as string;
+
+  rows(ROWS11, (arm) => judge(arm, runCut));
+
+  ffTest("[11] the mirror world: P is the test pattern of 24 frames, on an ok outcome line; M, its flip, and Q, P encoded again, hold 24 frames too, sit on no spend line, and each holds a look and a record with parents [P] and the one mirror step of P", () => {
+    for (const name of ["clip-p1", "clip-m", "clip-q"]) expect(framesOf(fileOf(MW, name))).toBe(24);
+    const rec = (sha256: string): Any => JSON.parse(fs.readFileSync(path.join(MW.edits, `${sha256}.clipedit.json`), "utf8")) as Any;
+    for (const sha256 of [M(), Q()]) expect(rec(sha256)).toEqual({ schema: "clip-free-edit/1", clip_sha256: sha256, parents: [P()], steps: [{ kind: "mirror", of: P() }], by: "made-up editor" });
+    const outcomes = jsonl(MW.ledger).filter((l) => l.kind === "outcome").map((l) => l.file_sha256);
+    expect(outcomes).toContain(P());
+    expect(outcomes).not.toContain(M());
+    expect(outcomes).not.toContain(Q());
+    for (const sha256 of [P(), M(), Q()]) expect(fs.existsSync(path.join(MW.w.look, `${sha256}.cliplook.json`))).toBe(true);
+  });
+
+  ffTest("[11] the mirror green arm: the build exits 0, and the beat that plays M holds inputs.clip_sha256 equal to the sha256 of M and clip_parents equal to [P]", () => {
+    expect([MW_RES.code, MW_RES.err]).toEqual([0, ""]);
+    expect(outLines(MW_RES)[outLines(MW_RES).length - 1]).toBe("PASS film-cut");
+    const rec = readRecord(MW_OUT);
+    expect(rec.beats[1].source).toBe("clip-m");
+    expect(rec.beats[1].inputs).toEqual({ clip_sha256: M() });
+    expect(rec.beats[1].clip_parents).toEqual([P()]);
+    expect(verify(MW_OUT)).toEqual({ code: 0, out: "FRAMES-IDENTICAL frames=20\n", err: "" });
+  });
+
+  ffTest("[11] the mirror check is one exported function used by film:cut and film:check: on M against P, checkMirror gives a lowest per-frame PSNR of at least MIRROR_PSNR_FLOOR_DB, which is 35", () => {
+    expect(filmCut.MIRROR_PSNR_FLOOR_DB).toBe(35);
+    const lowest = measured(MW, "clip-m", "clip-p1");
+    expect(Number.isFinite(lowest)).toBe(true);
+    expect(lowest).toBeGreaterThanOrEqual(35);
+  });
+
+  ffTest("[11] the mirror red arm: the build of Q exits 2, holds no picture in its out folder, and its line holds the code, the sha256 of Q and a measured lowest PSNR under 35", () => {
+    const line = judge(Q_ARM, runCut);
+    expect(line).toContain(Q());
+    // the PSNR as ffmpeg printed it: two decimals on some releases, six on others
+    const m = line.match(/ psnr=(\d+\.\d{2,6}) is under the floor 35$/);
+    expect(m).not.toBeNull();
+    expect(Number((m as RegExpMatchArray)[1])).toBeLessThan(35);
+    // measured by the function itself, the same value
+    const e = thrownBy(() => measured(MW, "clip-q", "clip-p1"));
+    expect([e?.code, e?.detail]).toEqual(["edit-mirror-mismatch", `clip clip-q sha256=${Q()} parent sha256=${P()} psnr=${(m as RegExpMatchArray)[1]} is under the floor 35`]);
+  });
+
+  ffTest("[11] the parent of a mirror record is found by its sha256, whatever its file name: the build passes from a clips folder where P lies under another name", () => {
+    const clips = clipsLike(MW, ["clip-p1.mp4"], (dir) => fs.copyFileSync(fileOf(MW, "clip-p1"), path.join(dir, "another-name.mp4")));
+    const r = runCut(mirrorBuild(MW, { clips }).argv);
+    expect([r.code, r.err]).toEqual([0, ""]);
+  });
+
+  ffTest("[11] the parent of a mirror record is looked for at the top of --clips alone: P in a folder inside it is not found, and the build refuses edit-mirror-parent-missing", () => {
+    const clips = clipsLike(MW, ["clip-p1.mp4"], (dir) => {
+      fs.mkdirSync(path.join(dir, "older"));
+      fs.copyFileSync(fileOf(MW, "clip-p1"), path.join(dir, "older", "clip-p1.mp4"));
+    });
+    const r = runCut(mirrorBuild(MW, { clips }).argv);
+    expect([r.code, r.out]).toEqual([2, ""]);
+    expect(r.err).toBe(`${MISSING_LINE()}\n`);
+  });
+
+  ffTest("[11] a symlink of the name of P that points out of --clips is left out of the search: the build refuses edit-mirror-parent-missing, naming one entry left out", () => {
+    const clips = clipsLike(MW, ["clip-p1.mp4"], (dir) => fs.symlinkSync(fileOf(MW, "clip-p1"), path.join(dir, "clip-p1.mp4")));
+    const r = runCut(mirrorBuild(MW, { clips }).argv);
+    expect([r.code, r.out]).toEqual([2, ""]);
+    expect(r.err).toBe(`${MISSING_LINE()} (1 *.mp4 entries of --clips are not regular files inside the folder or could not be read)\n`);
+  });
+
+  ffTest("[11] an entry of --clips that is a folder, or a file that cannot be read, is left out of the search and counted on a refusal; with P found after them the build passes", () => {
+    const left = " *.mp4 entries of --clips are not regular files inside the folder or could not be read)";
+    // a file of mode 000 can still be read by a root user
+    const dark = mode000Skip() === null;
+    const fill = (dir: string): void => {
+      fs.mkdirSync(path.join(dir, "junk.mp4"));
+      if (dark) {
+        fs.writeFileSync(path.join(dir, "dark.mp4"), "made-up bytes, not a video");
+        fs.chmodSync(path.join(dir, "dark.mp4"), 0o000);
+      }
+    };
+    try {
+      const without = clipsLike(MW, ["clip-p1.mp4"], fill);
+      const r = runCut(mirrorBuild(MW, { clips: without }).argv);
+      expect(r.err).toBe(`${MISSING_LINE()} (${dark ? 2 : 1}${left}\n`);
+      expect([r.code, r.out]).toEqual([2, ""]);
+      const found = clipsLike(MW, [], fill);
+      const ok = runCut(mirrorBuild(MW, { clips: found }).argv);
+      expect([ok.code, ok.err]).toEqual([0, ""]);
+    } finally {
+      // the folder is removed after the file: its mode is put back
+      for (const d of made) {
+        const file = path.join(d, "dark.mp4");
+        if (fs.existsSync(file)) fs.chmodSync(file, 0o644);
+      }
+    }
+  });
+
+  ffTest("[11] two runs in a row keep nothing of a search: a build refused on a folder without P, then a build of the world's own folder that passes, then the refusal again", () => {
+    expect(judge(MISSING_ARM, runCut)).toBe(MISSING_LINE());
+    expect(runCut(mirrorBuild(MW).argv).code).toBe(0);
+    expect(judge(MISSING_ARM, runCut)).toBe(MISSING_LINE());
+  });
+
+  ffTest("[11] the clip's own look comes after the mirror check: M with no look of its own refuses clip-not-looked once the mirror check passes, and Q with no look refuses edit-mirror-mismatch first", () => {
+    const m = runCut(mirrorBuild(MW, { look: looksLike(MW, (rs) => dropLook(rs, M())) }).argv);
+    expect(m.code).toBe(2);
+    expect(m.out).toBe("");
+    expect(m.err).toMatch(new RegExp(`^clip-not-looked source clip-m sha256=${M()}[\\s\\S]*\\n$`));
+    const q = runCut(mirrorBuild(MW, { spec: specLike(MW, beat2("clip-q")), look: looksLike(MW, (rs) => dropLook(rs, Q())) }).argv);
+    expect([q.code, q.out]).toEqual([2, ""]);
+    expect(q.err).toMatch(new RegExp(`^edit-mirror-mismatch clip clip-q sha256=${Q()} parent sha256=${P()} psnr=\\d+\\.\\d{2,6} is under the floor 35\\n$`));
+  });
+
+  ffTest("[11] no system ffmpeg: a mirror record refuses ffmpeg-missing inside the paid clip gate, and the out folder holds nothing", () => {
+    const spy = jest.spyOn(contactSheet, "hasSystemFfmpeg").mockReturnValue(false);
+    try {
+      const run = mirrorBuild(MW);
+      const r = runCut(run.argv);
+      expect([r.code, r.out]).toEqual([2, ""]);
+      expect(r.err).toMatch(/^ffmpeg-missing no system ffmpeg \(film:cut mirror needs its scale, crop, fps, overlay, trim, concat, setparams, hflip and psnr filters\)\n$/);
+      expect(fs.readdirSync(run.outDir as string)).toEqual([]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  ffTest("[11] a clip the probe cannot read as video is not passed by the mirror check: mp4-bad, as a run that reads no frame of the clip", () => {
+    const spy = jest.spyOn(filmCut.filmCutProbe, "shape").mockReturnValue(null);
+    try {
+      const e = thrownBy(() => measured(MW, "clip-m", "clip-p1"));
+      expect([e?.code, e?.detail]).toEqual(["mp4-bad", `clip clip-m sha256=${M()} parent sha256=${P()}: the clip cannot be read as video by ffprobe`]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  ffTest("[11] the edit way asks its mirror check once, with the sha256 of the one parent, and a refusal of the check is the refusal of the way, about the clip", () => {
+    const asked: string[] = [];
+    const origin = filmCut.clipOrigin({
+      id: "clip-m",
+      sha256: M(),
+      edits: MW.edits,
+      state: (s) => (s === P() ? "ok" : "not-in-spend"),
+      unpaid: () => ({ code: "edit-parent", detail: "" }),
+      mirror: (parent) => {
+        asked.push(parent);
+        return { code: "edit-mirror-mismatch", detail: "a made-up refusal of the mirror check" };
+      },
+    });
+    expect(asked).toEqual([P()]);
+    expect(origin).toMatchObject({ state: "refused", code: "edit-mirror-mismatch", detail: "a made-up refusal of the mirror check", at: M() });
+  });
+
+  ffTest("[11] the clip that is the flip of half the frames of P holds 12 frames where P holds 24, and the line names both frame counts", () => {
+    expect([framesOf(fileOf(BW, "clip-m2")), framesOf(fileOf(BW, "clip-p1"))]).toEqual([12, 24]);
+    expect(judge(M2_ARM, runCut)).toBe(`edit-mirror-mismatch clip clip-m2 sha256=${shaOf(BW, "clip-m2")} parent sha256=${shaOf(BW, "clip-p1")} frames=12 parent_frames=24`);
+    // the gate comes before the clip probe: the line is the one of the mirror check, not clip-short
+    expect(judge(M3_ARM, runCut)).toBe(`edit-mirror-mismatch clip clip-m3 sha256=${shaOf(BW, "clip-m3")} parent sha256=${shaOf(BW, "clip-p1")} size=232x396 parent_size=240x400`);
+  });
+
+  ffTest("[11] a mirror pair made losslessly, both libx264 -qp 0: the psnr filter gives inf (its lowest value over the 24 frames, and each line of a frame it prints, is inf), the mirror check passes it, and the build exits 0", () => {
+    // the run of the mirror check itself, read here as the check reads it
+    const r = spawnSync(contactSheet.resolveSystemFfmpeg(), ["-hide_banner", "-nostats", "-i", fileOf(LW, "clip-lm"), "-i", fileOf(LW, "clip-p1"), "-filter_complex", "[1:v]hflip[flip];[0:v][flip]psnr", "-an", "-f", "null", "-"], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+    expect(r.status).toBe(0);
+    const lines = r.stderr.split("\n");
+    const summary = lines.filter((l) => l.includes("PSNR y:"));
+    expect(summary).toHaveLength(1);
+    expect(summary[0]).toMatch(/PSNR y:inf u:inf v:inf average:inf min:inf max:inf/);
+    // some ffmpeg releases print a line a frame on the log; ffmpeg 8.1 prints the summary alone
+    const perFrame = lines.filter((l) => l.includes(" psnr_avg:"));
+    expect(perFrame.filter((l) => /psnr_avg:inf/.test(l))).toHaveLength(perFrame.length);
+    expect(measured(LW, "clip-lm", "clip-p1")).toBe(Infinity);
+    const run = mirrorBuild(LW);
+    const res = runCut(run.argv);
+    expect([res.code, res.err]).toEqual([0, ""]);
+    expect(readRecord(run.outDir as string).beats[1]).toMatchObject({ inputs: { clip_sha256: shaOf(LW, "clip-lm") }, clip_parents: [shaOf(LW, "clip-p1")] });
+  });
+
+  ffTest("[11] a two-shot beat with the mirror clip M below: the build exits 0 and the beat holds clip_bottom_parents [P]; with Q below it refuses edit-mirror-mismatch naming Q, and film:check names the shot", () => {
+    const twoShot = (bottom: string): string =>
+      specLike(MW, (v) => void (v.beats[1] = { n: 2, kind: "two-shot", source: "clip-p3", source_bottom: bottom, seconds: 0.6 }));
+    const run = mirrorBuild(MW, { spec: twoShot("clip-m") });
+    expect([runCut(run.argv).code]).toEqual([0]);
+    const rec = readRecord(run.outDir as string);
+    expect(rec.beats[1]).toMatchObject({ kind: "two-shot", clip_bottom_parents: [P()] });
+    expect("clip_parents" in rec.beats[1]).toBe(false);
+    const bad = runCut(mirrorBuild(MW, { spec: twoShot("clip-q") }).argv);
+    expect([bad.code, bad.out]).toEqual([2, ""]);
+    expect(bad.err).toMatch(new RegExp(`^edit-mirror-mismatch clip clip-q sha256=${Q()} parent sha256=${P()} psnr=\\d+\\.\\d{2,6} is under the floor 35\\n$`));
+    // at the check: the cut copied, its bottom clip named by the sha256 of Q in the record
+    const dir = cloneCut(run.outDir as string);
+    editRecordOf(dir, (r) => void (r.beats[1].inputs.clip_bottom_sha256 = Q()));
+    const c = runCheck(checkArgv(MW, dir, { clips: MW.w.clips }));
+    expect([c.code, c.err]).toEqual([1, ""]);
+    expect(spendFails(c)).toHaveLength(1);
+    expect(spendFails(c)[0]).toMatch(new RegExp(`^FAIL spend clip 2 bottom edit-mirror-mismatch clip clip-m sha256=${Q()} parent sha256=${P()} psnr=\\d+\\.\\d{2,6} is under the floor 35$`));
+  });
+
+  ffTest("[11] recut --beats 2 of the mirror cut asks the mirror check again: from a clips folder without P it refuses edit-mirror-parent-missing, and from its own folder it exits 0 with the parent list", () => {
+    const from = outOf();
+    const without = ["recut", "--spec", MW.w.spec, "--from", MW_OUT, "--beats", "2", "--out", from, "--clips", clipsLike(MW, ["clip-p1.mp4"]), "--screens", MW.w.screens, ...flags(MW)];
+    expect(runCut(without)).toEqual({ code: 2, out: "", err: `${MISSING_LINE()}\n` });
+    expect(fs.readdirSync(from)).toEqual([]);
+    const argv = recutArgv(MW, MW_OUT, [2]);
+    const r = runCut(argv);
+    expect([r.code, r.err]).toEqual([0, ""]);
+    expect(readRecord(outDirOf(argv)).beats[1]).toMatchObject({ inputs: { clip_sha256: M() }, clip_parents: [P()] });
+  });
+
+  ffTest("[11] the mirror check reads the clips and writes nothing: the sha256 of each clip file, of the spend file, of each edit record and of each look record is equal before and after a build and a film:check with --clips", () => {
+    const papers = (): string[] => [MW.ledger, ...[MW.w.clips, MW.edits, MW.w.look].flatMap((d) => fs.readdirSync(d).sort().map((n) => path.join(d, n)))].map(shaFile);
+    const before = papers();
+    expect(fs.readdirSync(MW.w.clips).filter((n) => n.endsWith(".mp4"))).toHaveLength(5);
+    expect(runCut(mirrorBuild(MW).argv).code).toBe(0);
+    expect(papers()).toEqual(before);
+    expect(runCheck(checkArgv(MW, MW_OUT, { clips: MW.w.clips })).code).toBe(0);
+    expect(papers()).toEqual(before);
+  });
+
+  // film:check
+  ffTest("[11] film:check of the mirror cut with --clips prints the spend part with PASS and no FAIL spend line; the same check without --clips prints FAIL spend clip 2 edit-mirror-parent-missing", () => {
+    const withClips = runCheck(checkArgv(MW, MW_OUT, { clips: MW.w.clips }));
+    expect([withClips.code, withClips.err]).toEqual([0, ""]);
+    const lines = outLines(withClips);
+    expect(lines.filter((l) => l.startsWith("PASS spend"))).toEqual(["PASS spend total usd=0.45 cap usd=1"]);
+    expect(spendFails(withClips)).toEqual([]);
+    expect(lines[lines.length - 1]).toBe("PASS film-check");
+    expect(lines).toContain(`spend-item attempt=${MW.a["clip-p1"]} reached=edit`);
+    const without = runCheck(checkArgv(MW, MW_OUT));
+    expect([without.code, without.err]).toEqual([1, ""]);
+    expect(spendFails(without)).toEqual([`FAIL spend clip 2 edit-mirror-parent-missing clip clip-m sha256=${M()} parent sha256=${P()} is in no clips folder: --clips is not given`]);
+    expect(outLines(without)).not.toContain("PASS film-check");
+  });
+
+  ffTest("[11] a copy of the mirror cut whose record names the sha256 of Q for beat 2, checked with the clip-edits of the mirror world and --clips holding P and Q: FAIL spend clip 2 edit-mirror-mismatch, and P still prints reached=edit", () => {
+    const dir = cloneCut(MW_OUT);
+    editRecordOf(dir, (rec) => void (rec.beats[1].inputs.clip_sha256 = Q()));
+    const r = runCheck(checkArgv(MW, dir, { clips: MW.w.clips }));
+    expect([r.code, r.err]).toEqual([1, ""]);
+    const fails = spendFails(r);
+    expect(fails).toHaveLength(1);
+    expect(fails[0]).toMatch(new RegExp(`^FAIL spend clip 2 edit-mirror-mismatch clip clip-m sha256=${Q()} parent sha256=${P()} psnr=\\d+\\.\\d{2,6} is under the floor 35$`));
+    const lines = outLines(r);
+    expect(lines).toContain("PASS picture");
+    expect(lines).toContain(`spend-item attempt=${MW.a["clip-p1"]} reached=edit`);
+    expect(lines).not.toContain("PASS film-check");
+  });
+
+  ffTest("[11] film:check with --clips naming a folder that is missing, or a file: FAIL spend clip 2 edit-mirror-parent-missing naming it, exit 1, and the same line for each mirror clip of the cut", () => {
+    for (const clips of [noFolder(MW.w.root), MW.ledger]) {
+      const dir = cloneCut(MW_OUT);
+      // beat 4 plays the paid clip P3: the record edited to name the sha256 of Q puts it on the mirror way too
+      editRecordOf(dir, (rec) => void (rec.beats[3].inputs.clip_sha256 = Q()));
+      const r = runCheck(checkArgv(MW, dir, { clips }));
+      expect([r.code, r.err]).toEqual([1, ""]);
+      const fails = spendFails(r);
+      expect(fails).toHaveLength(2);
+      expect(fails[0]).toBe(`FAIL spend clip 2 edit-mirror-parent-missing clip clip-m sha256=${M()} parent sha256=${P()} is not looked for: --clips ${clips} is not a real folder`);
+      expect(fails[1]).toBe(`FAIL spend clip 4 edit-mirror-parent-missing clip clip-p3 sha256=${Q()} parent sha256=${P()} is not looked for: --clips ${clips} is not a real folder`);
+    }
+  });
+
+  ffTest("[11] film:check with --clips holding no file of the sha256 of the clip: FAIL spend clip 2 edit-mirror-clip-missing, before the parent is asked", () => {
+    const r = runCheck(checkArgv(MW, MW_OUT, { clips: clipsLike(MW, ["clip-m.mp4"]) }));
+    expect([r.code, r.err]).toEqual([1, ""]);
+    expect(spendFails(r)).toEqual([`FAIL spend clip 2 edit-mirror-clip-missing clip clip-m sha256=${M()} is in no *.mp4 file of --clips`]);
+  });
+
+  ffTest("[11] film:check reads --clips only when a mirror record is met: a cut with no mirror clip passes with a --clips that names no folder, printing the lines of a run without the option", () => {
+    const plain = runCheck(checkArgv(X, OUT));
+    const bogus = runCheck(checkArgv(X, OUT, { clips: noFolder(X.w.root) }));
+    expect([plain.code, bogus.code, bogus.err]).toEqual([0, 0, ""]);
+    expect(bogus.out).toBe(plain.out);
+    const p = paidCut();
+    expect([runCheck(checkArgv(X, p.out, { spec: p.spec, clips: noFolder(X.w.root) })).code]).toEqual([0]);
+  });
+
+  ffTest("[11] a mirror record with a second step at the check: FAIL spend clip 2 edit-record-bad with the detail of the shape rule, and P, which no record that passes names, is not reached", () => {
+    const r = runCheck(checkArgv(MW, MW_OUT, { clips: MW.w.clips, edits: changeEdit(MW, M(), (e) => void (e.steps.push({ kind: "trim", of: P(), from: 0, to: 0.5 }))) }));
+    expect([r.code, r.err]).toEqual([1, ""]);
+    expect(spendFails(r)).toEqual([`FAIL spend clip 2 edit-record-bad ${M()}.clipedit.json: a mirror record holds one step; it holds 2`]);
+    const lines = outLines(r);
+    expect(lines).toContain(`spend-item attempt=${MW.a["clip-p1"]} usd=0.15 reached=no`);
+    expect(lines).not.toContain("reached=edit");
+  });
+
+  ffTest("[11] the film check and the build agree on the lossless pair: film:check of its cut with --clips passes, with the parent reached by the edit record", () => {
+    const run = mirrorBuild(LW);
+    expect(runCut(run.argv).code).toBe(0);
+    const c = runCheck(checkArgv(LW, run.outDir as string, { clips: LW.w.clips }));
+    expect([c.code, c.err]).toEqual([0, ""]);
+    expect(spendFails(c)).toEqual([]);
+    expect(outLines(c)).toContain(`spend-item attempt=${LW.a["clip-p1"]} reached=edit`);
+  });
+});
+
 // ── [9] free and read-only ────────────────────────────────────────────────────────────────
 
 describe("[9] free and read-only", () => {
@@ -1434,6 +1970,58 @@ describe("[10] the docs and the usual checks", () => {
       expect(r.err.trimEnd().split("\n")).toHaveLength(1);
       expect(r.err).toMatch(/^usage /);
     }
+  });
+
+  test("[10] docs/film-cut.md names mirror in the closed list of step kinds, states the shape rule of a mirror record, says what the mirror check proves against the frames of the parent, and holds rows for its two code words", () => {
+    const doc = read("docs/film-cut.md");
+    // the sentences with their line breaks folded
+    const flat = doc.replace(/\s+/g, " ");
+    expect(flat).toContain("reverse, trim, join, speed, scale, fps, pad, hold, mirror");
+    for (const sentence of [
+      // the one-step one-parent shape rule
+      "a mirror record holds one step and one parent, and the `of` of its step is that parent.",
+      "A second step (a mirror, then a trim), a second parent, or a step whose `of` is not the parent of the record refuses `edit-record-bad`.",
+      // the parent is found by hash, with no new flag
+      "found by its sha256 among the `*.mp4` files at the top of `--clips`, whatever its file name: no flag is added to build or recut.",
+      // what the check proves: the flip of this parent within the floor, not another picture
+      "compares the clip with the hflip of the parent, frame by frame, by its `psnr` filter",
+      "`MIRROR_PSNR_FLOOR_DB`, 35 dB",
+      "So the check proves that the clip is the flip of this parent within a floor of 35 dB; it does not stop at telling that the clip differs from the parent.",
+      "gives `inf` on each frame, so the lowest value is `inf` too, which counts as above the floor.",
+    ]) {
+      expect(flat).toContain(sentence);
+    }
+    expect(doc).toContain("| `edit-mirror-mismatch` |");
+    expect(doc).toContain("| `edit-mirror-parent-missing` |");
+  });
+
+  test("[10] docs/film-check.md names the --clips option and holds rows for edit-mirror-mismatch and for edit-mirror-parent-missing", () => {
+    const doc = read("docs/film-check.md");
+    expect(doc).toContain("npm run film:check -- --spec <file> --film <mp4> --cut <dir> [--spend <file>]... [--clip-edits <dir>] [--clips <dir>]");
+    expect(doc).toContain("- `--clips <dir>`:");
+    // the two code words the ticket names: one row in the spend table, one in the table of the code words; the clip that is in no file has its spend row alone
+    const rowsOf = (code: string): number => doc.split("\n").filter((l) => l.startsWith("| ") && l.includes(`<n> ${code} `) && l.endsWith(" |")).length;
+    expect(["edit-mirror-mismatch", "edit-mirror-parent-missing", "edit-mirror-clip-missing"].map((code) => [code, rowsOf(code)])).toEqual([
+      ["edit-mirror-mismatch", 2],
+      ["edit-mirror-parent-missing", 2],
+      ["edit-mirror-clip-missing", 1],
+    ]);
+    const flat = doc.replace(/\s+/g, " ");
+    expect(flat).toContain("It is needed only when a clip of the cut went in by a mirror record");
+  });
+
+  test("[10] the header of tools/filmCheck.ts names --clips once", () => {
+    expect(read("tools/filmCheck.ts").match(/^ \*   --clips </gm)).toHaveLength(1);
+  });
+
+  test("[10] film:check parses --clips as one optional flag, and refuses it when it is given twice", () => {
+    expect(filmCheck.parseFilmCheckArgs(["--spec", "s", "--film", "f.mp4", "--cut", "c", "--clips", "d"])).toEqual({ spec: "s", film: "f.mp4", cut: "c", clips: "d" });
+    const r = runCheck(["--spec", "s", "--film", "f.mp4", "--cut", "c", "--clips", "d", "--clips", "e"]);
+    expect([r.code, r.out]).toEqual([2, ""]);
+    expect(r.err.trimEnd().split("\n")).toHaveLength(1);
+    expect(r.err).toMatch(/^usage /);
+    // film:cut has no new flag: --clips is the folder it read before
+    expect(filmCut.parseFilmCutArgs(["build", "--spec", "s", "--out", "o", "--clips", "c", "--screens", "s"])).toMatchObject({ verb: "build", clips: "c" });
   });
 
   test("[10] on linux the system ffmpeg is present: the ffmpeg cases of this file ran there, not skipped", () => {

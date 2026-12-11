@@ -9,9 +9,12 @@
  * the window the spec gives the beat), spend (the total of the spec's spend file under its
  * cap, and the clip of each clip beat, and of each two-shot beat, on an outcome line of status
  * ok), each paid parent of a clip that is a free edit of paid clips on an outcome line of status
- * ok too. Then the spend report, which changes no exit code: the paid clips that reached the film
- * by their own frames, those that reached it by an edit record, and those that did not. A
- * two-shot beat plays two clips, a top one and a bottom one, and each counts as a clip of the cut.
+ * ok too. A clip that went in by a mirror record is held to the frames of its parent, as the
+ * build held it: `--clips` names the folder of the clips, where the check finds the clip and its
+ * parent by sha256. Then the spend report, which changes no exit code: the paid clips that
+ * reached the film by their own frames, those that reached it by an edit record, and those that
+ * did not. A two-shot beat plays two clips, a top one and a bottom one, and each counts as a
+ * clip of the cut.
  *
  * The command reads files and runs the local ffmpeg and the bundled ffprobe. It makes no paid
  * call, no network request, reads no key and writes no file. docs/film-check.md holds the
@@ -26,14 +29,14 @@ import { Refusal, SERVICE_CAP_GROUPS, readLedgerTotal, usdToMicro } from "../ada
 import * as contactSheet from "./contactSheet";
 import { readSpend } from "./clipEdit";
 import { resolveProbeTool } from "./clipIntake";
-import { checkEditFolder, readCutRecord, verifyCut, clipOrigin, type BeatKind, type CutRecord, type SpendState } from "./filmCut";
+import { checkEditFolder, checkMirror, clipFinder, readCutRecord, verifyCut, clipOrigin, type BeatKind, type ClipFinder, type CutRecord, type SpendState } from "./filmCut";
 import { STRIP_H, flickerFaults, stepFrames } from "./filmScreens";
 import { checkFilmSpec } from "./filmSpec";
 
 // ── constants and small helpers ──────────────────────────────────────────────────────────
 
 export const PASS_LINE = "PASS film-check";
-export const USAGE = "usage film:check --spec <file> --film <mp4> --cut <dir> [--spend <file>]... [--clip-edits <dir>]";
+export const USAGE = "usage film:check --spec <file> --film <mp4> --cut <dir> [--spend <file>]... [--clip-edits <dir>] [--clips <dir>]";
 
 type Json = Record<string, unknown>;
 /** One line of a spend file, as JSON read it. */
@@ -179,7 +182,7 @@ function loadSpend(s: Spec, extraFiles: readonly string[]): Spend {
 
 /** (5): the system ffmpeg, or a refusal; found through the module export so that a spy takes effect. */
 function systemFfmpeg(): string {
-  if (!contactSheet.hasSystemFfmpeg()) throw new Refusal("ffmpeg-missing", "no system ffmpeg (film:check needs its framemd5, crop and format filters)");
+  if (!contactSheet.hasSystemFfmpeg()) throw new Refusal("ffmpeg-missing", "no system ffmpeg (film:check needs its framemd5, crop, format, hflip and psnr filters)");
   try {
     return contactSheet.resolveSystemFfmpeg();
   } catch (e) {
@@ -419,9 +422,11 @@ export interface FilmCheckArgs {
   spend?: string[];
   /** The folder of the edit records (clip-free-edit/1) of the clips that are free edits of paid clips. */
   clipEdits?: string;
+  /** The folder of the clips (`--clips` of the build): read when a clip of the cut went in by a mirror record. */
+  clips?: string;
 }
 
-const FLAGS = ["--spec", "--film", "--cut", "--spend", "--clip-edits"] as const;
+const FLAGS = ["--spec", "--film", "--cut", "--spend", "--clip-edits", "--clips"] as const;
 const REQUIRED = ["--spec", "--film", "--cut"] as const;
 
 /** The arguments of the check; a fault of the command line refuses with usage. */
@@ -444,6 +449,7 @@ export function parseFilmCheckArgs(argv: string[]): FilmCheckArgs {
   const a: FilmCheckArgs = { spec: vals["--spec"], film: vals["--film"], cut: vals["--cut"] };
   if (spend.length > 0) a.spend = spend;
   if (vals["--clip-edits"] !== undefined) a.clipEdits = vals["--clip-edits"];
+  if (vals["--clips"] !== undefined) a.clips = vals["--clips"];
   return a;
 }
 
@@ -643,6 +649,48 @@ export function checkFilm(a: FilmCheckArgs): string[] {
    * EDIT_CHAIN_MAX records on a path alone, as a fourth is not read.
    */
   const editHashes: string[] = [];
+  // the clips of --clips by sha256, read when a mirror record is met and kept for the run; a folder that is not a real one is named once
+  let finder: ClipFinder | null = null;
+  let clipsFault: string | null = null;
+  /**
+   * The mirror check of the check, for the clip of beat `n` that went in by a mirror record: the
+   * clip and its parent are looked for by their sha256 among the *.mp4 files of --clips, then
+   * the clip is held to the hflip of the parent as the build held it (checkMirror). Each fault
+   * is a FAIL line of the spend part, as the other faults of the edit way are.
+   */
+  const mirrorOf = (id: string, sha256: string) => (parent: string): { code: string; detail: string } | null => {
+    const fault = (code: string, why: string): { code: string; detail: string } => ({ code, detail: `clip ${id} sha256=${sha256} parent sha256=${parent} ${why}` });
+    if (a.clips === undefined) return fault("edit-mirror-parent-missing", "is in no clips folder: --clips is not given");
+    if (finder === null) {
+      if (clipsFault !== null) return fault("edit-mirror-parent-missing", clipsFault);
+      let real = false;
+      try {
+        const st = fs.lstatSync(a.clips);
+        real = st.isDirectory() && !st.isSymbolicLink();
+      } catch {
+        real = false;
+      }
+      if (!real) {
+        clipsFault = `is not looked for: --clips ${a.clips} is not a real folder`;
+        return fault("edit-mirror-parent-missing", clipsFault);
+      }
+      finder = clipFinder(a.clips);
+    }
+    const clipFile = (finder as ClipFinder).file(sha256);
+    if (clipFile === null) return { code: "edit-mirror-clip-missing", detail: `clip ${id} sha256=${sha256} is in no *.mp4 file of --clips` };
+    const parentFile = (finder as ClipFinder).file(parent);
+    if (parentFile === null) {
+      const left = (finder as ClipFinder).unreadable();
+      return fault("edit-mirror-parent-missing", `is in no *.mp4 file of --clips${left > 0 ? ` (${left} *.mp4 entries of --clips are not regular files inside the folder or could not be read)` : ""}`);
+    }
+    try {
+      checkMirror(ffmpeg, { file: clipFile, sha256 }, { file: parentFile, sha256: parent }, `clip ${id}`);
+    } catch (e) {
+      if (!(e instanceof Refusal)) throw e;
+      return { code: e.code, detail: e.detail };
+    }
+    return null;
+  };
   lines.push(
     ...part("spend", `spend ${totalLine}`, () => {
       const f: string[] = [];
@@ -657,7 +705,7 @@ export function checkFilm(a: FilmCheckArgs): string[] {
           continue;
         }
         // a clip on no ok outcome line: the edit records, read again with the option of the build
-        const origin = clipOrigin({ id, sha256, edits: a.clipEdits, state: stateOf, unpaid: () => ({ code: "not-in-spend", detail: "" }) });
+        const origin = clipOrigin({ id, sha256, edits: a.clipEdits, state: stateOf, unpaid: () => ({ code: "not-in-spend", detail: "" }), mirror: mirrorOf(id, sha256) });
         if (origin.state === "refused") {
           // film:check folds the spend faults into not-in-spend, with the hash of the clip or of the parent at fault
           f.push(origin.code === "not-in-spend" ? `clip ${n} not-in-spend sha256=${origin.at.slice(0, 12)}` : `${at} ${origin.code} ${origin.detail}`);
