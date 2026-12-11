@@ -268,6 +268,44 @@ export function makeClip(file: string, c: Rgb, seconds: number, o: { w?: number;
 }
 
 /**
+ * A clip of the lavfi test pattern testsrc2, 240x400 at 24 fps by default: its left and its
+ * right side differ, so its flip is another picture (a clip of makeClip, a flat colour plus
+ * noise, looks the same flipped). With `qp` the clip is encoded by libx264 at that fixed QP
+ * (0 is lossless); returns its sha256.
+ */
+export function makePatternClip(file: string, seconds: number, o: { w?: number; h?: number; fps?: number; qp?: number } = {}): string {
+  const { w = 240, h = 400, fps = 24 } = o;
+  const encode = o.qp === undefined ? [] : ["-qp", String(o.qp)];
+  const res = spawnSync(resolveSystemFfmpeg(), ["-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", `testsrc2=s=${w}x${h}:r=${fps}:d=${seconds}`, "-an", "-c:v", "libx264", ...encode, "-pix_fmt", "yuv420p", file], { encoding: "utf8" });
+  if (res.status !== 0) throw new Error(`the fixture pattern clip ${file} was not made: ${res.stderr}`);
+  return shaFile(file);
+}
+
+/**
+ * The left-right flip of an mp4 by the ffmpeg filter hflip, encoded by libx264 in yuv420p
+ * (lossless at `qp` 0): `vf` is put after hflip when given (scale, for a clip of another size),
+ * and `frames` keeps the first frames alone; returns the sha256 of the clip written.
+ */
+export function makeFlip(src: string, out: string, o: { vf?: string; frames?: number; qp?: number } = {}): string {
+  const encode = o.qp === undefined ? [] : ["-qp", String(o.qp)];
+  const res = spawnSync(
+    resolveSystemFfmpeg(),
+    ["-y", "-hide_banner", "-loglevel", "error", "-i", src, "-vf", ["hflip", o.vf].filter((f) => f !== undefined).join(","), ...(o.frames === undefined ? [] : ["-frames:v", String(o.frames)]), "-an", "-c:v", "libx264", ...encode, "-pix_fmt", "yuv420p", out],
+    { encoding: "utf8" },
+  );
+  if (res.status !== 0) throw new Error(`the fixture flip ${out} was not made: ${res.stderr}`);
+  return shaFile(out);
+}
+
+/** An mp4 encoded again by libx264 in yuv420p, its frames as they are (lossless at `qp` 0); returns the sha256 of the clip written. */
+export function makeReencode(src: string, out: string, o: { qp?: number } = {}): string {
+  const encode = o.qp === undefined ? [] : ["-qp", String(o.qp)];
+  const res = spawnSync(resolveSystemFfmpeg(), ["-y", "-hide_banner", "-loglevel", "error", "-i", src, "-an", "-c:v", "libx264", ...encode, "-pix_fmt", "yuv420p", out], { encoding: "utf8" });
+  if (res.status !== 0) throw new Error(`the fixture re-encode ${out} was not made: ${res.stderr}`);
+  return shaFile(out);
+}
+
+/**
  * The clips of the world by the system ffmpeg: clip-1 (2 s, three times the 0.6 s of its
  * beat), clip-2, clip-3 of other colours, and short (0.4 s, under any beat). Each gets a made-up
  * outcome line in spend/outcomes.jsonl and a passing clip look record.

@@ -6,7 +6,7 @@ before the eye and the ear: a film it refuses with a FAIL line is not sent on. A
 kind `two-shot` plays two clips, a top one (`source`) and a bottom one (`source_bottom`), and
 the check reads both.
 
-    npm run film:check -- --spec <file> --film <mp4> --cut <dir> [--spend <file>]... [--clip-edits <dir>]
+    npm run film:check -- --spec <file> --film <mp4> --cut <dir> [--spend <file>]... [--clip-edits <dir>] [--clips <dir>]
 
 - `--spec <file>`: the `film-spec/1` file. `film:spec check` runs on it first.
 - `--film <mp4>`: the finished film, the cut picture with its sound track. It is read only.
@@ -17,6 +17,12 @@ the check reads both.
 - `--clip-edits <dir>`: the folder of the edit records (`clip-free-edit/1`, `docs/film-cut.md`)
   the build of the cut read, when a clip of the cut is a free edit of paid clips. When given, it
   has to be a real folder (`edit-record-bad`), whether or not a clip of the cut is on the edit way.
+- `--clips <dir>`: the folder of the clips, the `--clips` of the build. It is needed only when a
+  clip of the cut went in by a mirror record (The mirror record of `docs/film-cut.md`): the check
+  finds the clip of each mirror record met on the way of such a clip (the clip of the cut, or an
+  edited clip of its chain of records) and its parent by their sha256 among the `*.mp4` files of
+  the folder, and holds the clip of the record to the frames of the parent again. With no mirror
+  record met, the option is not read, whatever it names.
 
 The command reads files and runs the local ffmpeg and the bundled ffprobe. It makes no paid call
 and no network request, it reads no key, and it writes no file. Output is held until the run
@@ -153,6 +159,9 @@ each clip beat, and of each two-shot beat its `clip_sha256` (the top clip) and i
 | `FAIL spend clip <n> not-in-spend sha256=<first 12 hex>` | a clip of beat `n` (`inputs.clip_sha256` of a clip beat, or `clip_sha256` or `clip_bottom_sha256` of a two-shot beat) is on no line of kind `outcome`, status `ok` and a service of the AI video group, in the spec's spend file or in an extra `--spend` file, and the edit way does not take it; or a paid parent of an edited clip is on no such line. One line per clip that is not found |
 | `FAIL spend clip <n> edit-record-bad ...` | the edit way of the clip of beat `n` refuses with a code word of `film:cut` (`edit-record-bad`, `edit-step-not-free`, `edit-chain`; `docs/film-cut.md`); on a two-shot beat the line names the shot: `FAIL spend clip <n> top ...` or `FAIL spend clip <n> bottom ...` |
 | `FAIL spend clip <n> edit-parents-differ record=<12 hex,...> edits=<12 hex,...>` | the `clip_parents` (or `clip_bottom_parents`) of beat `n` is not the list the edit records give: it holds other sha256s, it was removed, or it was added by hand to a beat whose clip is a paid clip; `record` is the list of the cut record and `edits` the list of the edit records (empty prints as nothing); on a two-shot beat the line names the shot after the beat number: `FAIL spend clip <n> top edit-parents-differ ...` or `FAIL spend clip <n> bottom edit-parents-differ ...` |
+| `FAIL spend clip <n> edit-mirror-parent-missing ...` | the way of the clip of beat `n` holds a mirror record (of that clip, or of an edited clip of its chain of records) and its parent cannot be looked for: `--clips` is not given, it names no real folder (missing, a file or a symlink), or no `*.mp4` file at the top of it has the sha256 of the parent; on a two-shot beat the line names the shot |
+| `FAIL spend clip <n> edit-mirror-clip-missing ...` | the way of the clip of beat `n` holds a mirror record whose clip is in no `*.mp4` file at the top of `--clips`: the clip of the beat itself, of the sha256 the cut record holds for it (`edit-mirror-clip-missing clip <id> sha256=<hex> is in no *.mp4 file of --clips`), or an edited clip of its chain of records, which the line names `a clip of the edit chain of clip <id>` in place of `clip <id>` |
+| `FAIL spend clip <n> edit-mirror-mismatch ...` | the way of the clip of beat `n` holds a mirror record (of that clip, or of an edited clip of its chain of records) whose clip is not the flip of its parent within the floor of 35 dB: another size, another frame count, or a lowest per-frame PSNR under 35, as `film:cut` refuses it (`edit-mirror-mismatch clip <id> sha256=<hex> parent sha256=<hex> ...`; for an edited clip of the chain `a clip of the edit chain of clip <id>` stands in place of `clip <id>`; `docs/film-cut.md`, The mirror check); on a two-shot beat the line names the shot |
 
 A hash found only on a line of status `failed`, only on a line of a service outside the AI video
 group (a still of `gemini-image`), or only on an attempt line is not in the spend. `film:cut`
@@ -167,6 +176,22 @@ by `film:cut` at the build. The check holds the lists of the cut record (`clip_p
 `clip_bottom_parents`) to the lists the edit records give, and fails with `edit-parents-differ`
 when they are not the same. That compare runs when the edit way of the clip passes; when the way
 refuses, its FAIL line stands and the lists are not compared.
+
+**The mirror record.** An edited clip whose record holds a mirror step (the flip of one parent,
+`docs/film-cut.md`) is the one clip the check holds to frames, as the build held it. The check is
+made for each mirror record met on the way of a clip of the cut, on the clip of that record: the
+clip of the beat when the record is its own, and for a record deeper in the chain of records the
+edited clip the record names as its own, not the clip of the beat. The check runs `checkMirror` of
+`video/filmCut.ts`: the clip of the record and its parent are found by their sha256 among the
+`*.mp4` files of `--clips`, and the lowest per-frame PSNR of the clip of the record against the
+hflip of the parent has to be at least 35 dB, with the same size and the same frame count. A
+fault is a FAIL line of the spend part with a code word of `film:cut`
+(`edit-mirror-parent-missing`, `edit-mirror-mismatch`), or `edit-mirror-clip-missing` where it is
+the clip of the record that is in no file of the folder; the exit code is 1, not 2, as `--clips`
+is an input the spend part reads. On the line, a clip deeper in the chain is named
+`a clip of the edit chain of clip <id>`, where `<id>` is the clip of the beat. The order of the
+code words is the one of `film:cut`: the record, the papers of the parent, then the mirror check,
+at each record of the chain.
 
 ## The spend report
 
@@ -197,7 +222,10 @@ After the parts come the report lines. They change no exit code.
     line is printed. A record refused `edit-record-bad` adds none of the parents it names, and
     neither do the records past it on its path. A record past the first 3 on a path is not read
     (`edit-chain` names that fault), so for `edit-chain` only the paid parents of the first 3
-    records on a path count.
+    records on a path count. The same holds for a refused mirror check (`edit-mirror-mismatch`,
+    `edit-mirror-parent-missing`, `edit-mirror-clip-missing`), of the clip of the beat or of an
+    edited clip deeper in its chain: the parent that record names passed the record checks and
+    the spend line, so it counts.
   - A parent that is on no ok clip outcome line is not reached, and the other paid parents the
     records name still count.
 
@@ -216,7 +244,9 @@ Sums are whole micro-USD (`usdToMicro`), printed as plain decimals.
 
 ## The code words
 
-Each is the first word of a stderr line, and the run exits 2.
+Each is the first word of a stderr line, and the run exits 2, except the two code words of the
+mirror check, which are FAIL lines of stdout (exit 1) and sit in this table so that each code
+word of the edit way is named here.
 
 | Code word | The fault |
 | --- | --- |
@@ -232,6 +262,8 @@ Each is the first word of a stderr line, and the run exits 2.
 | `spend-line-bad` | a line of a service of the AI video group in the spec's spend file holds no `attempt_id` string |
 | `spend-unreadable` | an extra `--spend` file that is absent, a symlink, not a plain file, has no final newline, or holds a line that is not a JSON object |
 | `edit-record-bad` | a `--clip-edits` that is missing, a file or a symlink |
+| `edit-mirror-parent-missing` | a FAIL line of the spend part, not a refusal of an input (exit 1, not 2): a mirror record met on the way of a clip of the cut (of that clip, or of an edited clip of its chain of records) whose parent is in no `*.mp4` file of `--clips`, or no `--clips` to look in (`FAIL spend clip <n> edit-mirror-parent-missing ...`) |
+| `edit-mirror-mismatch` | a FAIL line of the spend part, not a refusal of an input (exit 1, not 2): a mirror record met on the way of a clip of the cut (of that clip, or of an edited clip of its chain of records) whose clip is not the flip of its parent within the floor of 35 dB (`FAIL spend clip <n> edit-mirror-mismatch ...`) |
 | `ffmpeg-missing` | no system ffmpeg on the machine |
 | `film-bad` | a `--film` that is missing, a folder, a symlink, of 0 bytes, with no video stream, or whose first video stream does not decode in full |
 
@@ -247,7 +279,9 @@ Each is the first word of a stderr line, and the run exits 2.
 - A spend line written outside the paid tools is summed as it is, and an `attempt_id` is taken
   as the lines give it.
 - `reached=edit` rests on the statement of the edit record: `film:check` does not replay the
-  steps and does not compare frames, so a parent the edit trimmed away counts as reached.
+  steps and does not compare frames, so a parent the edit trimmed away counts as reached. A
+  mirror record is the exception: the clip of each mirror record of the chain is held to the
+  frames of its parent (The mirror record, above).
 - A film of another size or rate fails the shape part, and its flicker windows are then read on
   frames that may not line up; the FAIL line of shape says so first, and a film of another size
   also fails picture (its frames differ from the cut picture's). The beats part does not read the
