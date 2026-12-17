@@ -54,9 +54,16 @@ const OLD_LINES = [
   "No licence plate can be read and no real person is shown.",
 ];
 
+// Folders made by mkTmp; the afterAll below removes them, also after a failed test.
+const MADE_TMP: string[] = [];
 function mkTmp(): string {
-  return fs.mkdtempSync(path.join(os.tmpdir(), "a69-look-test-"));
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), "a69-look-test-"));
+  MADE_TMP.push(d);
+  return d;
 }
+afterAll(() => {
+  for (const d of MADE_TMP) fs.rmSync(d, { recursive: true, force: true });
+});
 
 function writeJson(file: string, value: unknown): string {
   fs.writeFileSync(file, JSON.stringify(value, null, 2) + "\n");
@@ -1101,7 +1108,7 @@ describe("A70 still sheet and the reference tie", () => {
 
   /** A flat still of another colour, acked as `item` of `spec` into `look`. */
   function ackAnother(w: World, colour: string, item: string, look: string, spec = w.spec): string {
-    const file = stillPng(path.dirname(look), `another-${item}.png`, colour);
+    const file = stillPng(mkTmp(), `another-${item}.png`, colour);
     expect(sl.ackLook(sl.parseAckArgs(ackArgs(file, spec, item, "no-car", path.join(w.root, "yes.json"), look))).code).toBe(0);
     return file;
   }
