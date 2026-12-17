@@ -103,9 +103,16 @@ const planItem = (id: string): PlanItem => PLAN.items.find((i) => i.id === id) a
 
 const sha = (b: Buffer): string => crypto.createHash("sha256").update(b).digest("hex");
 
+// Folders made by mkTmp; the afterAll below removes them, also after a failed test.
+const MADE_TMP: string[] = [];
 function mkTmp(): string {
-  return fs.mkdtempSync(path.join(os.tmpdir(), "a52c-se-test-"));
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), "a52c-se-test-"));
+  MADE_TMP.push(d);
+  return d;
 }
+afterAll(() => {
+  for (const d of MADE_TMP) fs.rmSync(d, { recursive: true, force: true });
+});
 
 interface ArgsOpts {
   plan?: string;
